@@ -13,6 +13,7 @@ mod memory;
 mod models;
 mod print;
 mod programs;
+mod provider;
 mod sandbox;
 mod serve;
 mod sessions;

@@ -21,6 +21,7 @@ use crate::llm::message::Message;
 use crate::mcp;
 use crate::process::background::{Status, WatchMode};
 use crate::session::{self, Entry, Session};
+use crate::setup::Seen;
 use crate::start;
 use crate::text::{
     clip, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, single_line, without_period,
@@ -34,7 +35,7 @@ use crate::tui::draft::{Image, Prompt};
 use crate::tui::form::{FieldHit, FormHits};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
-use crate::tui::provider::Setup;
+use crate::tui::provider::{Setup, provider_keys};
 use crate::tui::row;
 use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEY, bold, dim, error, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
@@ -87,7 +88,7 @@ const COMMANDS: [(&str, &str, Argument); 23] = [
     ("new", "start a new session", Argument::None),
     ("permissions", "choose which tool calls need approval", Argument::Optional("[mode]")),
     ("pin", "keep a message in view", Argument::None),
-    ("provider", "add a model provider", Argument::Optional("[openai-chat-completions, claude-code or codex]")),
+    ("provider", "add, edit and remove models", Argument::Optional("[openai-chat-completions, claude-code, codex or a model]")),
     ("quit", "quit sai", Argument::None),
     ("recap", "show a short summary of the session", Argument::None),
     ("reload", "load the configuration again", Argument::None),
@@ -249,7 +250,7 @@ pub fn is_alias(name: &str) -> bool {
     ALIASES.iter().any(|(alias, _)| *alias == name)
 }
 
-/// What happens once the user accepts that background work ends, or that a note or a variable is deleted.
+/// What happens once the user accepts that background work ends, or that something is deleted.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Next {
     New,
@@ -257,6 +258,8 @@ pub enum Next {
     Quit,
     DeleteNote(PathBuf),
     DeleteVariable(String),
+    /// A model or a program in the config.
+    Remove(Seen),
 }
 
 fn ago(time: SystemTime) -> String {
@@ -308,7 +311,7 @@ impl App {
             "permissions" if argument.is_empty() => self.open_permissions(),
             "permissions" => return Some(Mode::named(argument).map(|mode| self.set_mode(mode))),
             "pin" => self.open_pins(),
-            "provider" => return Some(self.add_provider(argument)),
+            "provider" => return Some(self.open_provider(argument)),
             "quit" => return Some(self.leave(Next::Quit)),
             "recap" => self.make_recap(),
             "reload" => return Some(self.reload()),
@@ -609,6 +612,7 @@ impl App {
                 }
             }
             Next::DeleteVariable(name) => self.delete_variable(&name)?,
+            Next::Remove(seen) => self.remove_provider(&seen)?,
         }
         Ok(())
     }
@@ -647,7 +651,7 @@ impl App {
     }
 
     /// Fails while an agent uses the system prompt and the MCP servers.
-    fn check_unused(&self) -> Result<()> {
+    pub fn check_unused(&self) -> Result<()> {
         self.check_idle()?;
         if self.agent.subagents.has_active() {
             bail!("Subagents are running. Wait for them or stop them in /agents");
@@ -740,6 +744,7 @@ impl App {
             needs_argument: false,
         });
         self.composer.set_commands(builtin.into_iter().chain(skills).collect());
+        self.load_providers();
     }
 
     fn skill_items(&self) -> Vec<Item> {
@@ -1285,6 +1290,15 @@ impl App {
                     let lines = vec![Line::raw(single_line(&item.label)), Line::styled(single_line(&more), dim())];
                     return self.dialog = Some(Dialog::Confirm { title: title.into(), lines, then, list: Some(Box::new(dialog)) });
                 }
+                _ if is_x && *kind == Kind::Providers => {
+                    let can_remove = |item: &&Item| provider_keys(&self.shared.config(), &item.id).iter().any(|(key, _)| *key == "x");
+                    let Some(item) = list.selected().filter(can_remove) else { return self.dialog = Some(dialog) };
+                    let (title, lines, then) = match self.removal(item) {
+                        Ok(question) => question,
+                        Err(error) => return self.report(&error),
+                    };
+                    return self.dialog = Some(Dialog::Confirm { title, lines, then, list: Some(Box::new(dialog)) });
+                }
                 _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
                     if let Some(item) = list.selected() {
                         self.remove(*kind, &item.id.clone());
@@ -1340,7 +1354,7 @@ impl App {
                     self.pin(index);
                 }
             }
-            Kind::Providers => self.add_provider(&item.id)?,
+            Kind::Providers => self.choose_provider(&item.id)?,
             Kind::Skills if item.is_on == Some(true) => {
                 self.focus = Focus::Input;
                 // In front of a draft, which becomes the request.
@@ -1441,7 +1455,7 @@ impl App {
                 let rows = pager.rows(inner_width(width));
                 u16::try_from(rows).unwrap_or(u16::MAX).min(PAGER_ROWS) + frame_rows(1)
             }
-            Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(1),
+            Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(u16::from(!lines.is_empty())),
             Some(Dialog::Setup(setup)) => setup.height(width),
             Some(Dialog::Variable(variable)) => variable.height(width),
             None => 0,
@@ -1476,6 +1490,7 @@ impl App {
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
                     Kind::Tree => keys.push(("enter", "continue")),
                     Kind::Variables => keys.push(("enter", "change")),
+                    Kind::Providers => keys.extend(provider_keys(&self.shared.config(), id.unwrap_or_default())),
                     _ => keys.push(("enter", "choose")),
                 }
                 if is_on.is_some() {
@@ -1521,10 +1536,14 @@ impl App {
                 pager.draw_bar(frame, area);
             }
             Dialog::Confirm { title: name, lines, then, .. } => {
-                let action = if matches!(then, Next::DeleteNote(_) | Next::DeleteVariable(_)) { "delete" } else { "leave" };
-                // A click must not delete a variable or note whose name was cut.
+                let action = match then {
+                    Next::DeleteNote(_) | Next::DeleteVariable(_) => "delete",
+                    Next::Remove(_) => "remove",
+                    Next::New | Next::Open(_) | Next::Quit => "leave",
+                };
+                // A click must not delete something whose name was cut.
                 let width = inner_width(area.width);
-                let fits = area.height >= frame_rows(1).saturating_add(lines.len() as u16)
+                let fits = area.height >= frame_rows(u16::from(!lines.is_empty())).saturating_add(lines.len() as u16)
                     && row::width(name) <= width
                     && lines.iter().all(|line| row::line_width(line) <= width);
                 let confirm = fits.then_some(("enter", action));

@@ -10,15 +10,20 @@ use futures_util::future::join_all;
 use reqwest::{StatusCode, Url};
 use serde_json::{Map, Value, json};
 
-use crate::config::{Config, Kind, Model, Price, Provider, lock_sai_dir};
+use crate::config::{Config, Effort, Kind, Model, Price, Provider, lock_sai_dir};
+use crate::config_text::{self, Draft, Step, gap, key, quote};
 use crate::llm::{ask_models, claude, list_models, read_models};
 use crate::text::display_path;
 
 /// Domains that exist only in a local network, where few servers have https.
 const LOCAL_DOMAINS: [&str; 5] = [".local", ".lan", ".internal", ".home.arpa", ".localhost"];
 
+// Keys of a model in the config.
+const EXTRA_BODY: &str = "extra_body";
+const TEMPLATE_KWARGS: &str = "chat_template_kwargs";
+
 /// A model and its server, as the user describes them in the interface.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Entry {
     pub base_url: String,
     /// The key, or `${NAME}`. Empty for a server without one, or whose key is already in the config.
@@ -54,7 +59,7 @@ impl Entry {
         let has_model = |provider: &Provider| provider.models.iter().any(|model| model.id == self.id);
         let is_same = |provider: &Provider| provider.is_for(&self.base_url, &self.api_key) && has_model(provider);
         if let Some((name, _)) = config.providers.iter().find(|(_, provider)| is_same(provider)) {
-            bail!("{name}/{} is already in {}. Change it there.", self.id, display_path(&Config::path()));
+            bail!("{}. Change it with /provider {name}/{}", already_there(name, &self.id), self.id);
         }
 
         let same = config.provider_for(&self.base_url, &self.api_key);
@@ -105,28 +110,270 @@ impl Entry {
         if self.images {
             lines.push_str("images = true\n");
         }
-        let Price { input, output, cached_input, cache_write } = self.price;
-        let prices = [("input", input), ("output", output), ("cached_input", cached_input), ("cache_write", cache_write)];
-        let prices: Vec<String> =
-            prices.iter().filter(|(_, price)| *price > 0.0).map(|(name, price)| format!("{name} = {price}")).collect();
-        if !prices.is_empty() {
-            lines.push_str(&format!("price = {{ {} }}\n", prices.join(", ")));
+        if let Some(price) = self.price_text() {
+            lines.push_str(&format!("price = {price}\n"));
         }
-
-        // Nothing is sent for a listed `off`, so the server has to be told, unless `$thinking` does that.
-        let list = |item: fn(&&str) -> String| self.levels.iter().map(item).collect::<Vec<_>>().join(", ");
-        if self.levels.contains(&"off") && !has(&self.template_kwargs, "$thinking") {
-            let levels = list(|level| format!("{level} = \"{}\"", if *level == "off" { "none" } else { level }));
-            lines.push_str(&format!("effort = {{ {levels} }}\n"));
-        } else if !self.levels.is_empty() {
-            lines.push_str(&format!("effort = [{}]\n", list(|level| format!("\"{level}\""))));
+        if let Some(effort) = self.effort_text(&Effort::default()) {
+            lines.push_str(&format!("effort = {effort}\n"));
         }
         if !self.template_kwargs.is_empty() {
-            let body = toml::Value::try_from(json!({ "chat_template_kwargs": self.template_kwargs })).ok();
-            let problem = "The template kwargs have a value that config.toml cannot hold, such as null or a very large number. Remove it.";
-            lines.push_str(&format!("extra_body = {}\n", body.context(problem)?));
+            lines.push_str(&format!("extra_body = {{ {TEMPLATE_KWARGS} = {} }}\n", self.kwargs_text()?));
         }
         Ok(lines)
+    }
+
+    // The values of a model in TOML.
+
+    fn price_text(&self) -> Option<String> {
+        let prices = prices(&self.price).into_iter().filter(|(_, price)| *price > 0.0);
+        let prices: Vec<String> = prices.map(|(name, price)| format!("{name} = {price}")).collect();
+        (!prices.is_empty()).then(|| format!("{{ {} }}", prices.join(", ")))
+    }
+
+    /// Keeps what the config says for the levels that it already has.
+    fn effort_text(&self, old: &Effort) -> Option<String> {
+        if self.levels.is_empty() {
+            return None;
+        }
+        // Nothing is sent for a listed `off`, so the server has to be told, unless `$thinking` does that.
+        let is_told = !self.levels.contains(&"off") || old.levels().contains(&"off") || has(&self.template_kwargs, "$thinking");
+        if matches!(old, Effort::Names(_)) && is_told {
+            return Some(toml::Value::from(self.levels.clone()).to_string());
+        }
+        let value = |level: &str| {
+            let known = matches!(old, Effort::Values(_)).then(|| old.value(level)).flatten();
+            let known = known.and_then(|value| toml::Value::try_from(value).ok());
+            known.unwrap_or_else(|| if level == "off" { "none" } else { level }.into())
+        };
+        let levels: Vec<String> = self.levels.iter().map(|level| format!("{level} = {}", value(level))).collect();
+        Some(format!("{{ {} }}", levels.join(", ")))
+    }
+
+    fn kwargs_text(&self) -> Result<String> {
+        let problem = "The template kwargs have a value that config.toml cannot hold, such as null or a very large number. Remove it.";
+        Ok(toml::Value::try_from(&self.template_kwargs).ok().context(problem)?.to_string())
+    }
+}
+
+/// The prices with their names in the config.
+fn prices(price: &Price) -> [(&'static str, f64); 4] {
+    let Price { input, output, cached_input, cache_write } = *price;
+    [("input", input), ("output", output), ("cached_input", cached_input), ("cache_write", cache_write)]
+}
+
+/// Why a provider cannot get this model.
+pub fn already_there(provider: &str, id: &str) -> String {
+    format!("{provider}/{id} is already in {}", display_path(&Config::path()))
+}
+
+/// What the config says about a model or a program when the user sees it, with all that goes when it is removed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    /// The full name of a model, or the ID of the kind of a program.
+    pub name: String,
+    /// The provider that is removed with its last model.
+    pub last_of: Option<String>,
+    said: toml::Value,
+}
+
+impl Seen {
+    /// None when the config does not have it.
+    pub fn load(name: &str) -> Result<Option<Self>> {
+        Self::find(&Config::read()?, name)
+    }
+
+    fn find(text: &str, name: &str) -> Result<Option<Self>> {
+        let config = Config::parse(text)?;
+        let table: toml::Table = toml::from_str(text)?;
+        let mut providers = table.get("providers").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        if let Some((provider, server, index)) = find_model(&config, name) {
+            // Another model of this provider can change in the meantime.
+            let mut said = providers.remove(provider).context("The provider is in the config")?;
+            let models = said.as_table_mut().and_then(|provider| provider.remove("models"));
+            let model = models.as_ref().and_then(|models| models.get(index)).cloned().context("The model is in the config")?;
+            let last_of = (server.models.len() == 1).then(|| provider.into());
+            return Ok(Some(Self { name: name.into(), last_of, said: toml::Value::Array(vec![said, model]) }));
+        }
+        providers.retain(|provider, _| programs(&config, name).any(|program| program == provider));
+        Ok((!providers.is_empty()).then(|| Self { name: name.into(), last_of: None, said: providers.into() }))
+    }
+
+    /// Reads the text of the config, which has to say the same as when the user has seen it.
+    fn check(&self, text: &str) -> Result<Config> {
+        if Self::find(text, &self.name)?.as_ref() != Some(self) {
+            bail!("{} has changed in the config.", self.name);
+        }
+        Config::parse(text)
+    }
+
+    /// Whether this is the model, or one of the program. `config` still has the provider.
+    pub fn has_model(&self, config: &Config, model: &str) -> bool {
+        let is_of = |provider: &str| model.strip_prefix(provider).is_some_and(|rest| rest.starts_with('/'));
+        self.name == model || programs(config, &self.name).any(is_of)
+    }
+
+    /// Removes it from the config. The last model takes its provider with it, which would offer all models of its server otherwise.
+    pub fn remove(&self) -> Result<()> {
+        let _lock = lock_sai_dir()?;
+        config_text::write(&self.removed(&Config::read()?)?, false)
+    }
+
+    fn removed(&self, text: &str) -> Result<String> {
+        let config = self.check(text)?;
+        let whole = |draft: &mut Draft, provider: &str| draft.remove(&[Step::Name("providers"), Step::Name(provider)]);
+        let remove = |draft: &mut Draft| match find_model(&config, &self.name) {
+            Some((provider, _, index)) if self.last_of.is_none() => draft.remove(&place(provider, index)),
+            Some((provider, ..)) => whole(draft, provider),
+            None => programs(&config, &self.name).try_for_each(|provider| whole(draft, provider)),
+        };
+        config_text::edit(text, remove).with_context(by_hand)
+    }
+}
+
+/// What the user has to do when sai cannot change an entry.
+fn by_hand() -> String {
+    format!("sai cannot change this entry. Do it in {}", display_path(&Config::path()))
+}
+
+/// The full names of the models that the config describes for servers, with their addresses.
+pub fn described(config: &Config) -> impl Iterator<Item = (String, &str)> {
+    let servers = config.providers.iter().filter(|(_, provider)| provider.kind == Kind::OpenaiChatCompletions);
+    servers
+        .flat_map(|(name, provider)| provider.models.iter().map(move |model| (format!("{name}/{}", model.id), provider.base_url.as_str())))
+}
+
+/// The provider of a model by its full name, and its place in the list there.
+fn find_model<'a>(config: &'a Config, name: &str) -> Option<(&'a str, &'a Provider, usize)> {
+    let servers = config.providers.iter().filter(|(_, provider)| provider.kind == Kind::OpenaiChatCompletions);
+    servers.into_iter().find_map(|(provider, server)| {
+        let id = name.strip_prefix(provider.as_str())?.strip_prefix('/')?;
+        Some((provider.as_str(), server, server.models.iter().position(|model| model.id == id)?))
+    })
+}
+
+/// The names of the providers for a program.
+fn programs<'a>(config: &'a Config, kind: &str) -> impl Iterator<Item = &'a str> {
+    let is_program = move |provider: &Provider| provider.kind != Kind::OpenaiChatCompletions && provider.kind.id() == kind;
+    config.providers.iter().filter(move |(_, provider)| is_program(provider)).map(|(name, _)| name.as_str())
+}
+
+fn place(provider: &str, index: usize) -> [Step<'_>; 4] {
+    [Step::Name("providers"), Step::Name(provider), Step::Name("models"), Step::At(index)]
+}
+
+/// A model in the config that the user changes.
+#[derive(Debug, Clone)]
+pub struct Described {
+    pub seen: Seen,
+    /// What the form has before the user changes it.
+    pub entry: Entry,
+    pub provider: String,
+    pub server: Provider,
+    /// The IDs of the other models of the provider.
+    pub others: Vec<String>,
+}
+
+impl Described {
+    /// None when the config does not have the model.
+    pub fn load(name: &str) -> Result<Option<Self>> {
+        Self::find(&Config::read()?, name)
+    }
+
+    pub fn find(text: &str, name: &str) -> Result<Option<Self>> {
+        let config = Config::parse(text)?;
+        let (Some(seen), Some((provider, server, index))) = (Seen::find(text, name)?, find_model(&config, name)) else {
+            return Ok(None);
+        };
+        let mut server = server.clone();
+        let model = server.models.remove(index);
+        let others = std::mem::take(&mut server.models).into_iter().map(|model| model.id).collect();
+        let entry = Entry {
+            base_url: server.base_url.clone(),
+            api_key: server.written_key().unwrap_or_default(),
+            id: model.id,
+            name: model.name.unwrap_or_default(),
+            levels: model.effort.levels(),
+            template_kwargs: model.extra_body.get(TEMPLATE_KWARGS).and_then(Value::as_object).cloned().unwrap_or_default(),
+            context_window: model.context_window,
+            images: model.images,
+            price: model.price,
+        };
+        Ok(Some(Self { seen, entry, provider: provider.into(), server, others }))
+    }
+
+    /// Writes what differs from the entry into the config. Returns the full name of the model after that.
+    pub fn save(&self, new: &Entry) -> Result<String> {
+        let _lock = lock_sai_dir()?;
+        let has_secret = new.api_key != self.entry.api_key && !new.api_key.is_empty();
+        config_text::write(&self.changed(&Config::read()?, new)?, has_secret)?;
+        Ok(format!("{}/{}", self.provider, new.id))
+    }
+
+    fn changed(&self, text: &str, new: &Entry) -> Result<String> {
+        let config = self.seen.check(text)?;
+        let (provider, server, index) = find_model(&config, &self.seen.name).with_context(by_hand)?;
+        let kwargs = new.kwargs_text()?;
+        let place = place(provider, index);
+        config_text::edit(text, |draft| {
+            self.edit_server(draft, &place[..2], new)?;
+            self.edit_model(draft, &place, new, &server.models[index].effort, &kwargs)
+        })
+        .with_context(by_hand)
+    }
+
+    fn edit_server(&self, draft: &mut Draft, server: &[Step], new: &Entry) -> Option<()> {
+        if new.base_url != self.entry.base_url {
+            draft.set(server, "base_url", Some(&quote(&new.base_url)))?;
+        }
+        if new.api_key != self.entry.api_key {
+            draft.set(server, "api_key_env", None)?;
+            draft.set(server, "api_key", (!new.api_key.is_empty()).then(|| quote(&new.api_key)).as_deref())?;
+        }
+        Some(())
+    }
+
+    fn edit_model(&self, draft: &mut Draft, model: &[Step], new: &Entry, effort: &Effort, kwargs: &str) -> Option<()> {
+        let old = &self.entry;
+        if new.id != old.id {
+            draft.set(model, "id", Some(&quote(&new.id)))?;
+        }
+        if new.name != old.name {
+            let is_own = !new.name.is_empty() && new.name != new.id;
+            draft.set(model, "name", is_own.then(|| quote(&new.name)).as_deref())?;
+        }
+        if new.context_window != old.context_window {
+            draft.set(model, "context_window", new.context_window.map(|window| window.to_string()).as_deref())?;
+        }
+        if new.images != old.images {
+            draft.set(model, "images", Some(if new.images { "true" } else { "false" }))?;
+        }
+
+        let inside = |name| [model, &[Step::Name(name)]].concat();
+        for ((name, new_price), (_, old_price)) in prices(&new.price).into_iter().zip(prices(&old.price)) {
+            if new_price != old_price {
+                let is_set = draft.set(&inside("price"), name, Some(&new_price.to_string()));
+                // A table in braces cannot grow, but all of its keys are known.
+                is_set.or_else(|| draft.set(model, "price", new.price_text().as_deref()))?;
+            }
+        }
+        if new.levels != old.levels {
+            draft.set(model, "effort", new.effort_text(effort).as_deref())?;
+        }
+        if new.template_kwargs != old.template_kwargs {
+            let mut body = draft.get(&inside(EXTRA_BODY)).and_then(toml::Value::as_table).cloned().unwrap_or_default();
+            body.remove(TEMPLATE_KWARGS);
+            let value = (!new.template_kwargs.is_empty()).then_some(kwargs);
+            if value.is_none() && body.is_empty() {
+                return draft.set(model, EXTRA_BODY, None);
+            }
+            if draft.set(&inside(EXTRA_BODY), TEMPLATE_KWARGS, value).is_none() {
+                if let Some(kwargs) = value {
+                    body.extend(toml::from_str::<toml::Table>(&format!("{TEMPLATE_KWARGS} = {kwargs}")).ok()?);
+                }
+                draft.set(model, EXTRA_BODY, Some(&toml::Value::from(body).to_string()))?;
+            }
+        }
+        Some(())
     }
 }
 
@@ -156,15 +403,6 @@ fn program(text: &str, kind: Kind) -> Result<Option<String>> {
     Ok(Some(format!("{}[providers.{}]\ntype = \"{id}\"\n", gap(text), free_name(id, &config.providers))))
 }
 
-/// What stands between the text of the config and new lines at its end.
-pub fn gap(text: &str) -> &'static str {
-    match text {
-        _ if text.trim().is_empty() => "",
-        _ if text.ends_with('\n') => "\n",
-        _ => "\n\n",
-    }
-}
-
 /// Adds lines to the end of the config, whose text is `text`. A secret makes the file private.
 fn append(text: &str, lines: &str, has_secret: bool) -> Result<()> {
     let path = Config::path();
@@ -189,15 +427,6 @@ fn append(text: &str, lines: &str, has_secret: bool) -> Result<()> {
 fn closed(path: &Path) -> String {
     let path = display_path(path);
     format!("All providers in {path} are in one pair of brackets, so sai cannot add to them. Write each one below its own [providers.name]")
-}
-
-pub fn quote(text: &str) -> String {
-    toml::Value::from(text).to_string()
-}
-
-pub fn key(name: &str) -> String {
-    let is_bare = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if !name.is_empty() && name.chars().all(is_bare) { name.into() } else { quote(name) }
 }
 
 /// Names a provider after its host, such as `deepseek` for `api.deepseek.com`, and `local` when it has only an address.
@@ -241,11 +470,17 @@ pub fn addresses(typed: &str) -> Result<Vec<String>> {
 }
 
 /// Asks a server which models it has, with the key and the headers that the config already has for it.
+/// `changed` is the provider whose address or key the user changes, if there is one.
 /// Also returns which of the addresses is the right one, or the most likely one when there is no answer.
-pub async fn find_models(addresses: Vec<String>, api_key: &str, config: &Config) -> (String, Result<Vec<Model>>) {
+pub async fn find_models(
+    addresses: Vec<String>,
+    api_key: &str,
+    changed: Option<&Provider>,
+    config: &Config,
+) -> (String, Result<Vec<Model>>) {
     let ask = |address: String| async move {
-        let known = config.provider_for(&address, api_key).cloned();
-        let new = || Provider { base_url: address.clone(), api_key: Some(api_key.into()), ..Provider::default() };
+        let known = if changed.is_none() { config.provider_for(&address, api_key).cloned() } else { None };
+        let new = || Provider { base_url: address.clone(), api_key: Some(api_key.into()), ..changed.cloned().unwrap_or_default() };
         let models = models_at(&address, &known.unwrap_or_else(new)).await;
         (address, models)
     };
@@ -379,6 +614,137 @@ mod tests {
         assert!(entry.lines("providers = {}\n").unwrap_err().to_string().contains("in one pair of brackets"));
     }
 
+    /// The config after a change of a model in the form.
+    fn edit(text: &str, name: &str, change: impl FnOnce(&mut Entry)) -> Result<String> {
+        let described = Described::find(text, name).unwrap().unwrap();
+        let mut entry = described.entry.clone();
+        change(&mut entry);
+        described.changed(text, &entry)
+    }
+
+    fn remove(text: &str, name: &str) -> Result<String> {
+        Seen::find(text, name).unwrap().unwrap().removed(text)
+    }
+
+    const MINE: &str = "# mine\nmodel = \"gpu/a\"\n\n\
+        [providers.gpu] # the large one\nbase_url = 'http://10.0.0.1/v1/' # lab\napi_key_env = \"KEY\"\n\n\
+        # first\n[[providers.gpu.models]]\nid = \"a\" # fast\nmax_tokens = 1000\nprice = { input = 1, output = 2.50 } # old\n\
+        effort = { off = \"none\", high = \"xhigh\" }\n\
+        extra_body = { temperature = 0.60, chat_template_kwargs = { think = \"$thinking\" } }\n# end of a\n\n\
+        # second\n[[providers.gpu.models]]\nid = \"b\"\nreasoning = \"never\"\n\n\
+        [compaction]\nauto = false\n";
+
+    #[test]
+    fn only_the_changed_fields_of_a_model_change_in_the_text() {
+        assert_eq!(edit(MINE, "gpu/a", |_| {}).unwrap(), MINE);
+        let kwargs = |text: &str| serde_json::from_str::<Map<String, Value>>(text).unwrap();
+        type Change = Box<dyn Fn(&mut Entry)>;
+        let changes: [(&str, Change, &str, &str); 14] = [
+            ("gpu/a", Box::new(|entry| entry.id = "org/c".into()), "\"a\" # fast", "\"org/c\" # fast"),
+            ("gpu/a", Box::new(|entry| entry.price.input = 0.5), "input = 1,", "input = 0.5,"),
+            ("gpu/a", Box::new(|entry| entry.price.cached_input = 0.1), "output = 2.50 }", "output = 2.5, cached_input = 0.1 }"),
+            (
+                "gpu/a",
+                Box::new(|entry| entry.levels = vec!["high", "max"]),
+                "off = \"none\", high = \"xhigh\"",
+                "high = \"xhigh\", max = \"max\"",
+            ),
+            ("gpu/a", Box::new(|entry| entry.levels = vec![]), "effort = { off = \"none\", high = \"xhigh\" }\n", ""),
+            ("gpu/a", Box::new(move |entry| entry.template_kwargs = kwargs("{\"b\": 2}")), "{ think = \"$thinking\" }", "{ b = 2 }"),
+            (
+                "gpu/a",
+                Box::new(|entry| entry.template_kwargs.clear()),
+                "{ temperature = 0.60, chat_template_kwargs = { think = \"$thinking\" } }",
+                "{ temperature = 0.6 }",
+            ),
+            ("gpu/a", Box::new(|entry| entry.context_window = Some(9)), "\"$thinking\" } }\n", "\"$thinking\" } }\ncontext_window = 9\n"),
+            ("gpu/b", Box::new(|entry| entry.images = true), "\"never\"\n", "\"never\"\nimages = true\n"),
+            ("gpu/b", Box::new(|entry| entry.price.output = 3.0), "\"never\"\n", "\"never\"\nprice = { output = 3 }\n"),
+            (
+                "gpu/b",
+                Box::new(move |entry| entry.template_kwargs = kwargs("{\"b\": [1]}")),
+                "\"never\"\n",
+                "\"never\"\nextra_body = { chat_template_kwargs = { b = [1] } }\n",
+            ),
+            ("gpu/b", Box::new(|entry| entry.base_url = "http://h/v1".into()), "'http://10.0.0.1/v1/' # lab", "\"http://h/v1\" # lab"),
+            ("gpu/b", Box::new(|entry| entry.api_key = "k".into()), "api_key_env = \"KEY\"", "api_key = \"k\""),
+            ("gpu/b", Box::new(|entry| entry.api_key.clear()), "api_key_env = \"KEY\"\n", ""),
+        ];
+        for (name, change, before, after) in changes {
+            assert_eq!(MINE.matches(before).count(), 1, "{before}");
+            assert_eq!(edit(MINE, name, change).unwrap(), MINE.replace(before, after));
+        }
+    }
+
+    #[test]
+    fn a_model_in_another_form_is_changed_where_it_has_a_place() {
+        let server = "[providers.a]\r\nbase_url = \"http://a\"\r\n";
+        let tables = format!(
+            "{server}[[providers.a.models]]\r\n  id = \"m\"\r\n[providers.a.models.price]\r\ninput = 1\r\n\
+             [providers.a.models.extra_body.chat_template_kwargs]\r\nx = 1\r\n"
+        );
+        let prices = edit(&tables, "a/m", |entry| (entry.price.output, entry.images) = (2.0, true)).unwrap();
+        assert_eq!(
+            prices,
+            tables.replace("input = 1\r\n", "input = 1\r\noutput = 2\r\n").replace("\"m\"\r\n", "\"m\"\r\n  images = true\r\n")
+        );
+        assert_eq!(edit(&tables, "a/m", |entry| entry.template_kwargs.clear()).unwrap_err().to_string(), by_hand());
+
+        let braces = format!("{server}models = [{{ id = \"m\" }}, {{ id = \"n\" }}]\r\n");
+        assert_eq!(edit(&braces, "a/n", |entry| entry.id = "o".into()).unwrap(), braces.replace("\"n\"", "\"o\""));
+        assert_eq!(edit(&braces, "a/n", |entry| entry.images = true).unwrap_err().to_string(), by_hand());
+        assert_eq!(remove(&braces, "a/n").unwrap_err().to_string(), by_hand());
+    }
+
+    #[test]
+    fn a_removed_entry_takes_only_its_own_lines() {
+        let (first, second) = (MINE.find("[[providers").unwrap(), MINE.find("# second").unwrap());
+        assert_eq!(remove(MINE, "gpu/a").unwrap(), format!("{}{}", &MINE[..first], &MINE[second..]));
+        let without_b = remove(MINE, "gpu/b").unwrap();
+        assert_eq!(without_b, MINE.replace("[[providers.gpu.models]]\nid = \"b\"\nreasoning = \"never\"\n\n", ""));
+        // The provider goes with its last model, or it would offer all models of its server.
+        let provider = MINE.find("[providers.gpu]").unwrap();
+        assert_eq!(remove(&without_b, "gpu/a").unwrap(), format!("{}# second\n[compaction]\nauto = false\n", &MINE[..provider]));
+
+        // `/provider` adds a model at the end, so other tables can be in between.
+        let other = "[providers.b]\nbase_url = \"http://b\"\nmodels = [{ id = \"m\" }]\n";
+        let apart = format!("[providers.a]\nbase_url = \"http://a\"\nheaders = {{}}\n\n{other}\n[[providers.a.models]]\nid = \"m\"\n");
+        assert_eq!(remove(&apart, "a/m").unwrap(), other);
+        assert_eq!(remove(&apart, "b/m").unwrap(), apart.replace(&format!("{other}\n"), ""));
+        assert_eq!(remove(other, "b/m").unwrap(), "");
+
+        // What was added and removed again leaves nothing.
+        let (lines, name) = at("http://c/v1").lines(MINE).unwrap();
+        assert_eq!(remove(&format!("{MINE}{lines}"), &name).unwrap(), MINE);
+    }
+
+    #[test]
+    fn a_program_is_removed_by_its_type() {
+        let text =
+            "[providers.mine]\ntype = \"claude-code\"\n[[providers.mine.models]]\nid = \"haiku\"\n\n[providers.codex]\ntype = \"codex\"\n";
+        assert_eq!(remove(text, "claude-code").unwrap(), "[providers.codex]\ntype = \"codex\"\n");
+        assert_eq!(Seen::find(text, "mine/haiku").unwrap(), None);
+        let config = Config::parse(text).unwrap();
+        let seen = Seen::find(text, "claude-code").unwrap().unwrap();
+        assert!(seen.has_model(&config, "mine/haiku") && !seen.has_model(&config, "codex/a") && described(&config).next().is_none());
+        assert_eq!(remove("[providers]\nx = { type = \"codex\" }\n", "codex").unwrap_err().to_string(), by_hand());
+    }
+
+    #[test]
+    fn an_entry_that_has_changed_in_between_stays() {
+        let (model, program) = (Described::find(MINE, "gpu/a").unwrap().unwrap(), "[providers.codex]\ntype = \"codex\"\n");
+        for (before, after) in [("max_tokens = 1000", "max_tokens = 2"), ("10.0.0.1", "10.0.0.2"), ("\"a\" # fast", "\"x\"")] {
+            let text = MINE.replace(before, after);
+            for changed in [model.changed(&text, &model.entry), model.seen.removed(&text)] {
+                assert_eq!(changed.unwrap_err().to_string(), "gpu/a has changed in the config.");
+            }
+        }
+        // Another model of the provider does not count.
+        assert!(model.changed(&MINE.replace("\"never\"", "\"auto\""), &model.entry).is_ok());
+        let seen = Seen::find(program, "codex").unwrap().unwrap();
+        assert!(seen.removed(&format!("{program}models = [{{ id = \"m\" }}]\n")).is_err());
+    }
+
     #[tokio::test]
     async fn the_most_likely_address_of_a_server_is_found() {
         // Knows only the address without `/v1`, and needs a key.
@@ -407,7 +773,7 @@ mod tests {
         });
         let ask = |address: &str, key: &'static str, config: String| {
             let addresses = addresses(address).unwrap();
-            async move { find_models(addresses, key, &Config::parse(&config).unwrap()).await }
+            async move { find_models(addresses, key, None, &Config::parse(&config).unwrap()).await }
         };
 
         let (address, models) = ask(&root, "wrong", String::new()).await;

@@ -612,6 +612,7 @@ impl App {
     /// Continues with another config. The model stays the same one, as the new config describes it.
     pub fn use_config(&mut self, config: Config) {
         self.shared.set_config(config);
+        self.load_providers();
         self.agent.forget_choice();
         self.list_problem.clear();
         self.list_models();
@@ -1208,7 +1209,7 @@ impl App {
         }
         if let Some(dialog) = self.dialog.take() {
             if let Dialog::Setup(setup) = dialog {
-                self.setup = Some(setup);
+                self.close_setup(setup);
             }
             return;
         }

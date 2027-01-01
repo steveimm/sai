@@ -503,6 +503,16 @@ pub struct State {
 }
 
 impl State {
+    /// Moves the choices for a model to its new name.
+    pub fn rename_model(&mut self, old: &str, new: &str) {
+        for model in [&mut self.model, &mut self.classifier].into_iter().flatten().filter(|model| *model == old) {
+            *model = new.into();
+        }
+        if let Some(level) = self.effort.remove(old) {
+            self.effort.insert(new.into(), level);
+        }
+    }
+
     pub fn switch_skill(&mut self, file: &Path, is_on: bool) {
         if is_on {
             self.skills_off.remove(file);
