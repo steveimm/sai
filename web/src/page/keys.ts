@@ -1,7 +1,7 @@
 import { close } from "../editor/unsaved.ts"
 import { switchWrapping } from "../editor/wrapping.ts"
 import { switchTerminal } from "../terminal/terminals.ts"
-import { isTerminal, setAround, setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
+import { isTerminal, setAround, setMode, setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
 
 interface Action {
@@ -26,6 +26,10 @@ export const holdsMod = (event: Pick<KeyboardEvent | MouseEvent, "ctrlKey" | "me
 
 /** Every shortcut of the page. */
 export const actions = {
+    // Firefox switches to its own tabs with alt+1 to alt+9, and the page keeps the first three of these.
+    codeMode: { keys: ["alt+1"], run: () => setMode("code") },
+    chatMode: { keys: ["alt+2"], run: () => setMode("chat") },
+    terminalMode: { keys: ["alt+3"], run: () => setMode("terminal") },
     files: { keys: [`${mod}+shift+e`], run: () => showView("files") },
     search: { keys: [`${mod}+shift+f`], run: () => showView("search") },
     // On macOS too, as in VS Code, because cmd goes to the match before with this key there.
@@ -56,21 +60,22 @@ const BELOW_ESCAPE = "Backquote"
 
 /** The name of a pressed key, such as `ctrl+shift+e`. */
 export function nameOf(event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">): string {
-    // Other layouts, input methods and alt on macOS give another character for a letter.
-    const letter = /^Key([A-Z])$/.exec(event.code)?.[1]
+    // Other layouts, input methods and alt on macOS give another character for a letter or a digit.
+    const fromCode = /^Key([A-Z])$/.exec(event.code)?.[1] ?? /^Digit(\d)$/.exec(event.code)?.[1]
     const other = event.code === BELOW_ESCAPE ? "`" : event.key
-    const key = letter && !/^[a-z]$/i.test(event.key) ? letter : other
+    const key = fromCode && !/^[a-z0-9]$/i.test(event.key) ? fromCode : other
     const held = [event.metaKey && "cmd", event.ctrlKey && "ctrl", event.altKey && "alt", event.shiftKey && "shift"]
     return [...held.filter(Boolean), key.toLowerCase()].join("+")
 }
 
 /** sai and other programs use many keys, so only those that no program in a terminal can get are for the page there, such as all with cmd. */
 export function actionFor(name: string, isInTerminal: boolean): Action | undefined {
-    const own: Action[] = [actions.sai, actions.terminal, actions.changes]
+    const modes: Action[] = [actions.codeMode, actions.chatMode, actions.terminalMode]
+    const own: Action[] = [actions.sai, actions.terminal, actions.changes, ...modes]
     const isForPage = name.startsWith(isMac ? "cmd+" : "ctrl+shift+") || own.some(({ keys }) => keys.includes(name))
     if (isInTerminal && !isForPage) return undefined
     const { terminal, names, files, search, changes, languages } = actions
-    const available: Action[] = isTerminal() ? [terminal, names, files, search, changes, languages] : Object.values(actions)
+    const available: Action[] = isTerminal() ? [terminal, names, files, search, changes, languages, ...modes] : Object.values(actions)
     return available.find((action) => action.keys.includes(name))
 }
 

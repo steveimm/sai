@@ -5,7 +5,7 @@ import { Button } from "../parts/button.tsx"
 import { connection, project, sai, shortPath } from "../server.ts"
 import { nameOfAgent } from "../terminal/sai.tsx"
 import { actions } from "./keys.ts"
-import { hasRung, isCode, mode, type Pane, setMode, setShowsAgents, setShowsFolders, showsBottom, showsLeft, showsSai } from "./panes.ts"
+import { hasRung, isCode, mode, type Pane, setShowsAgents, setShowsFolders, showsBottom, showsLeft, showsSai } from "./panes.ts"
 import { isDark, switchTheme } from "./theme.ts"
 
 /** Where each pane is in its icon, on whole pixels: the area that is filled while it is open, and the line in front of it. */
@@ -64,7 +64,7 @@ export function Bar() {
                     <div class="switch">
                         <For each={["code", "chat", "terminal"] as const}>
                             {(name) => (
-                                <button type="button" aria-pressed={mode() === name} onClick={() => setMode(name)}>
+                                <button type="button" aria-pressed={mode() === name} onClick={actions[`${name}Mode`].run}>
                                     {name === "code" ? "Code" : name === "chat" ? "Chat" : "Terminal"}
                                 </button>
                             )}
