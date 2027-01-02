@@ -29,6 +29,8 @@ fn clicks_select_a_field_save_the_variable_and_confirm_its_deletion() {
     terminal.wait_for("esc cancel");
     assert!(!terminal.has("enter delete"));
     terminal.click_text("esc cancel");
+    // A frame in the new size between press and release would move the hint.
+    terminal.wait_until_gone("esc cancel");
     terminal.resize(80, 24);
     terminal.wait_for("Environment variables");
     assert!(fs::read_to_string(&config).unwrap().contains("walrus"));

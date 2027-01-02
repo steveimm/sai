@@ -16,6 +16,8 @@ fn a_click_opens_help_and_suggestions_only_complete() {
     terminal.wait_until_gone("turn memory on or off");
     terminal.wait_for("› /memory");
     terminal.write("\x15Read @build");
+    // The file is already there after a part of the name, and a click before the frame of the last key does nothing.
+    terminal.wait_for("› Read @build");
     terminal.click_text("build notes.md");
     terminal.wait_for("Read \"build notes.md\"");
     assert!(sandbox.requests().is_empty());
@@ -31,6 +33,7 @@ fn the_side_chat_accepts_its_own_completion_and_hints() {
     terminal.write("/btw\r");
     terminal.wait_for("Ask a side question");
     terminal.write("Read @hel");
+    terminal.wait_for("› Read @hel");
     terminal.click_text("hello.txt");
     terminal.wait_for("Read hello.txt");
     terminal.click_text("enter ask");
