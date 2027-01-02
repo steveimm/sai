@@ -179,6 +179,7 @@ async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl F
     let mut order = Vec::new();
     let mut calls = HashMap::new();
     let mut complete = false;
+    let mut total = Usage::default();
     loop {
         let event = timeout(limit, process.next()).await.with_context(|| {
             if !calls.is_empty() || !order.is_empty() { "Codex did not finish its tool calls." } else { "Codex stopped answering." }
@@ -225,11 +226,13 @@ async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl F
                 }
             }
             "rawResponse/completed" if params["turnId"] == turn => {
-                complete = true;
+                // After one without calls, another response can follow, which has to report its count too.
+                complete = !order.is_empty();
                 if params["usage"].is_object() {
                     let usage = read_usage(&params["usage"]);
                     message.usage = Some(usage.after(message.usage));
-                    on(Delta::Usage(usage));
+                    total += usage;
+                    on(Delta::Usage(total));
                 }
             }
             // The count here can belong to the response before this one.
