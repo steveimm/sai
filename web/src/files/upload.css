@@ -15,7 +15,8 @@
 
 /* Where a drop goes: a folder with all that is shown of it, or the whole project. */
 .row:has(.name.target),
-.files.target {
+.files.target,
+.files.target .row {
     background: var(--selected);
 }
 

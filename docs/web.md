@@ -158,6 +158,7 @@ In **Terminal**, the same key returns to **Code**.
   A deleted file is only in the list of changes.
 - Files that git ignores are dim, and `.git` is not shown.
 - A link that leads out of this folder can only be renamed or deleted.
+- **Download** and **Upload files** are in the menu of a right click too, see "Download and upload" below.
 
 | Key | Action |
 | --- | --- |
@@ -171,6 +172,25 @@ In **Terminal**, the same key returns to **Code**.
 Add a line with `search.rs:12`.
 It leaves out what git ignores, and in a very large folder, it knows the first 50,000 files and folders.
 
+### Download and upload
+
+They copy files between this folder and the computer with the browser.
+
+- **Download** in the menu of a right click saves a file, or a folder as a `.zip`.
+  Below all files, the menu is about the whole folder of the project.
+- A `.zip` has everything in the folder, also `.git` and what git ignores.
+  A link in it stays a link.
+- Firefox leaves out a dot at the start of the name, so `.env` is saved as `env`.
+- **Upload files** in the same menu asks for one or more files and puts them into the folder, or next to the file.
+- To upload folders too, drag them with the mouse from the files of your system to the list.
+  The folder that gets them is marked, and a closed one opens after a moment.
+  Firefox leaves out the links in a folder that you drag.
+- When a name already exists, the page asks first.
+  **Replace** moves the old file or the whole old folder to the trash of the computer with `sai serve`.
+- The line below the list shows the progress, and its `✕` cancels.
+  The files appear when all of them have arrived, so after a cancel or a lost connection, nothing has changed.
+- One upload runs at a time, and it ends when you close or reload the page.
+
 ### Files outside of the folder
 
 You can open, edit and save any text file that you may write on this computer, and look at images, videos, sounds and PDFs.
@@ -181,7 +201,7 @@ You can open, edit and save any text file that you may write on this computer, a
 - **ctrl+click** opens one from sai or a terminal, and a definition can lead to one.
 - The tab has the folder of the file behind its name.
   A link opens the file to which it leads.
-- The page does not create, rename or delete files there.
+- The page does not create, rename, delete, download or upload files there.
   The list on the left, the search in all files and the changes leave them out.
 
 ## Files side by side

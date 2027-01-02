@@ -152,7 +152,7 @@ export default function Uploads(props: Props) {
 
     return (
         <>
-            <Show when={running()}>
+            <Show when={!question() && running()}>
                 {(running) => (
                     <div class="uploading">
                         <span class="one-line">Uploading {quoted(running().names)}</span>

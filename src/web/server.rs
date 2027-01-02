@@ -104,7 +104,7 @@ impl Server {
         reply
     }
 
-    /// Only the files of the page are for everyone.
+    /// Only the files of the page are for everyone, and a download for whoever has its address.
     async fn route(self: Arc<Self>, request: Request<Incoming>) -> Result<Reply, Failure> {
         let headers = request.headers();
         if request.method() == Method::GET
