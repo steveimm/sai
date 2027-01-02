@@ -155,7 +155,7 @@ pub fn version_of(name: &str, path: &Path) -> OsString {
     version
 }
 
-/// One side of a change as it is, for a picture, a video or a sound.
+/// One side of a change as it is, for a picture, a video, a sound or a PDF.
 pub async fn bytes(project: Arc<Project>, wanted: OfChange) -> Result<Reply, Failure> {
     let OfChange { path, staged, is_before, known, is_wanted } = wanted;
     let (place, file) = find(&project, path, staged).await?;

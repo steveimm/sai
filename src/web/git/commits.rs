@@ -184,7 +184,7 @@ async fn find(folder: &Path, id: &str, path: &str) -> Result<(Option<String>, Ch
     Ok((parent, file.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, format!("This commit has not changed {path}.")))?))
 }
 
-/// One side of a file as it is, for a picture, a video or a sound.
+/// One side of a file as it is, for a picture, a video, a sound or a PDF.
 pub async fn bytes(project: Arc<Project>, SideOfCommit { id, path, is_before, known, is_wanted }: SideOfCommit) -> Result<Reply, Failure> {
     let folder = project.folder();
     let (parent, file) = find(folder, &id, &path).await?;

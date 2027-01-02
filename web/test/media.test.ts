@@ -8,11 +8,33 @@ const { sizeOf } = await import("../src/size.ts")
 const file = (path: string) => ({ kind: "file", path }) as const
 
 test("the ending of a name decides how a file is shown", () => {
-    const types = ["a/b.png", "PHOTO.JPG", "a.tar.gif", "clip.mov", "a.opus", "png", "a.png/b", "a.jsonl", ".svg", "a.constructor"].map(
-        typeOf,
-    )
+    const types = [
+        "a/b.png",
+        "PHOTO.JPG",
+        "a.tar.gif",
+        "clip.mov",
+        "a.opus",
+        "a.pdf",
+        "png",
+        "a.png/b",
+        "a.jsonl",
+        ".svg",
+        "a.constructor",
+    ].map(typeOf)
     const text = undefined
-    assert.deepEqual(types, ["image/png", "image/jpeg", "image/gif", "video/mp4", "audio/ogg", text, text, text, "image/svg+xml", text])
+    assert.deepEqual(types, [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "video/mp4",
+        "audio/ogg",
+        "application/pdf",
+        text,
+        text,
+        text,
+        "image/svg+xml",
+        text,
+    ])
 })
 
 test("only a drawing can be shown as text", () => {

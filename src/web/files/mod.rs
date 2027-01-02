@@ -268,7 +268,7 @@ pub fn small(project: &Project, path: &str) -> Result<(String, String), Failure>
     Ok((text(path, bytes, MAX_BYTES)?, hash))
 }
 
-/// Sends a file as it is, for a picture, a video or a sound. The page names its kind, because the server never does so.
+/// Sends a file as it is, for a picture, a video, a sound or a PDF. The page names its kind, because the server never does so.
 pub async fn bytes(project: Arc<Project>, Opening { path, known, is_wanted }: Opening) -> Result<Reply, Failure> {
     let (project, wanted) = (project, path.clone());
     let place = work::on_disk(move || project.reach(&wanted)).await?;

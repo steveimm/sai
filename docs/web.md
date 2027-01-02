@@ -173,7 +173,7 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 
 ### Files outside of the folder
 
-You can open, edit and save any text file that you may write on this computer, and look at images, videos and sounds.
+You can open, edit and save any text file that you may write on this computer, and look at images, videos, sounds and PDFs.
 
 - In **ctrl+p**, type a path that starts with `/`, `~/` or `../`, such as `~/.sai/config.toml:12`.
   The list then has the files and folders at this place, and hidden ones after a dot.
@@ -264,9 +264,11 @@ The page keeps the groups, their tabs and their sizes for each folder.
 | Images | png, jpg, jpeg, gif, webp, avif, bmp, ico, svg |
 | Videos | mp4, webm, mov, m4v, ogv, mkv |
 | Sounds | mp3, wav, ogg, oga, opus, flac, m4a, aac |
+| PDFs | pdf |
 
 A click on an image shows it at its real size, and a second one fits it into the pane.
 The button at the right of the path switches between an SVG and its text.
+A PDF opens in the viewer of the browser, where **ctrl** and a click open a link in a new tab.
 The changes and the commits show such files before and after.
 
 | Key | Action |
