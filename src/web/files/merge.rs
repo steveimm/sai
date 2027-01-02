@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
+use crate::text::new_id;
 use crate::web::api::Failure;
 use crate::web::files::{Rename, already_there, at, failed};
 use crate::web::git::trash;
@@ -16,6 +17,8 @@ use crate::web::project::Project;
 
 /// How many reasons the user gets. The others are like them.
 const MAX_PROBLEMS: usize = 5;
+/// How the name starts that a new file has for the moment in which the old one goes to the trash.
+const ARRIVING: &str = ".sai-move-";
 
 /// Files and folders that the page moves into a folder.
 #[derive(Deserialize)]
@@ -45,6 +48,28 @@ struct Step {
     place: PathBuf,
     names: Rename,
     is_replacing: bool,
+}
+
+impl Step {
+    /// The new file is in the folder of the old one before that goes to the trash. So nothing is left that can fail then,
+    /// and when the server ends, at most this one file is between its two places.
+    fn replace(&self, project: &Project) -> Result<(), String> {
+        let Rename { from, to } = &self.names;
+        let beside = self.place.with_file_name(format!("{ARRIVING}{}", new_id()));
+        fs::rename(&self.new, &beside).map_err(|error| format!("{to} was not replaced, because {from} cannot be moved: {error}"))?;
+        let back = |problem: String| match fs::rename(&beside, &self.new) {
+            Ok(()) => problem,
+            Err(_) => format!("{problem} The new one is now {}.", beside.display()),
+        };
+
+        let left = trash::send(project.folder(), vec![self.place.clone()]).pop();
+        // One that is gone by itself is in nobody's way.
+        if let Some((_, reason)) = left.filter(|_| self.place.symlink_metadata().is_ok()) {
+            return Err(back(format!("{to} was not replaced, because it cannot go to the trash: {reason}.")));
+        }
+        fs::rename(&beside, &self.place)
+            .map_err(|error| back(format!("{to} is in the trash, and the new one cannot take its place: {error}.")))
+    }
 }
 
 /// What a merge will do. It is made first, so that nothing has changed when the user has to be asked.
@@ -115,32 +140,20 @@ impl Plan {
     /// Does all that it can, and returns what it has moved and why the rest stays. Only what is in `allowed` is replaced.
     pub fn run(mut self, project: &Project, allowed: &HashSet<String>) -> (Vec<Rename>, Option<String>) {
         let mut problems = std::mem::take(&mut self.problems);
-        let (mut steps, refused): (Vec<_>, Vec<_>) =
-            self.steps.into_iter().partition(|step| !step.is_replacing || allowed.contains(&step.names.to));
-        problems.extend(refused.iter().map(|step| already_there(&step.names.to).error));
-
-        // All at once, because macOS starts a program for it.
-        let old = steps.iter().filter(|step| step.is_replacing).map(|step| step.place.clone()).collect();
-        for (place, reason) in trash::send(project.folder(), old) {
-            // One that is gone by itself is in nobody's way.
-            if place.symlink_metadata().is_ok() {
-                steps.retain(|step| {
-                    step.place != place || {
-                        problems.push(format!("{} was not replaced, because it cannot go to the trash: {reason}", step.names.to));
-                        false
-                    }
-                });
-            }
-        }
-
         let mut moved = Vec::new();
-        for step in steps {
-            match fs::rename(&step.new, &step.place) {
+        for step in self.steps {
+            let to = &step.names.to;
+            let result = match step.is_replacing {
+                true if !allowed.contains(to) => Err(already_there(to).error),
+                true => step.replace(project),
+                false => fs::rename(&step.new, &step.place).map_err(|error| failed("write", to, &error).error),
+            };
+            match result {
                 Ok(()) => {
-                    project.languages.written.add(&step.names.to);
+                    project.languages.written.add(to);
                     moved.push(step.names);
                 }
-                Err(error) => problems.push(failed("write", &step.names.to, &error).error),
+                Err(problem) => problems.push(problem),
             }
         }
         // One with something left in it stays.
@@ -318,6 +331,49 @@ pub mod tests {
             assert_eq!(send(&project, from, to, &all).unwrap_err(), error);
             assert_eq!(tree(work), before, "{from:?} {to}");
         }
+        assert!(!root.path().join("trash").exists());
+    }
+
+    #[test]
+    fn an_old_file_stays_until_the_new_one_can_take_its_place() {
+        let files = [("lib/a", "old"), ("lib/b", "old"), ("lib/c", "old"), ("new/a", "new"), ("new/b", "new"), ("new/c", "new")];
+        let (root, project) = project(&files);
+        let at = |path: &str| project.folder().join(path);
+        let mut plan = Plan::default();
+        plan.add(&at("new"), &at("lib"), "new", "lib");
+        let allowed = plan.replaced().map(String::from).collect();
+        // Something that no plan can foresee.
+        fs::remove_file(at("new/b")).unwrap();
+        let (moved, problem) = plan.run(&project, &allowed);
+        assert!(problem.unwrap().starts_with("lib/b was not replaced, because new/b cannot be moved: "));
+        assert_eq!(moved.len(), 2);
+        assert_eq!(tree(project.folder()), ["lib/a: new", "lib/b: old", "lib/c: new"]);
+        assert_eq!(tree(&root.path().join("trash/files")), ["a: old", "c: old"]);
+    }
+
+    #[test]
+    fn what_is_in_a_read_only_folder_replaces_nothing() {
+        let (root, project) = project(&[("ro/a", "new"), ("lib/a", "old"), ("x/app/a", "new"), ("app", "old")]);
+        let set = |mode: u32| {
+            for path in ["ro", "x/app"] {
+                fs::set_permissions(project.folder().join(path), fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        let before = tree(project.folder());
+        set(0o555);
+        // The superuser may write everywhere.
+        if fs::write(project.folder().join("ro/probe"), "").is_ok() {
+            return;
+        }
+        let problems = [(&["ro/a"][..], "lib", "lib/a"), (&["x/app"], "", "app")].map(|(from, to, replaced)| {
+            let moved = send(&project, from, to, &[replaced]).unwrap();
+            assert!(moved.moved.is_empty());
+            moved.problem.unwrap()
+        });
+        set(0o755);
+        assert!(problems[0].starts_with("lib/a was not replaced, because ro/a cannot be moved: "), "{problems:?}");
+        assert!(problems[1].starts_with("app was not replaced, because x/app cannot be moved: "), "{problems:?}");
+        assert_eq!(tree(project.folder()), before);
         assert!(!root.path().join("trash").exists());
     }
 
