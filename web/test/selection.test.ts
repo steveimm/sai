@@ -5,6 +5,7 @@ import { createRoot, createSignal } from "solid-js"
 import type { Row } from "../src/files/tree.ts"
 
 const { createSelection, movedInto, outermost } = await import("../src/files/selection.ts")
+const { isMac } = await import("../src/page/keys.ts")
 
 const rowsOf = (paths: string[]) => paths.map((path) => ({ path, isNamed: false }) as Row)
 
@@ -14,7 +15,7 @@ function treeOf(paths: string[]) {
     const [current, setCurrent] = createSignal<string>()
     const rowAt = (path: string | undefined) => rows().find((row) => row.path === path)
     const selection = createRoot(() => createSelection(rows, () => rowAt(current())))
-    const click = (path: string, held: { ctrlKey?: boolean; shiftKey?: boolean; detail?: number } = {}) => {
+    const click = (path: string, held: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; detail?: number } = {}) => {
         const event = { ctrlKey: false, shiftKey: false, metaKey: false, detail: 1, ...held }
         selection.hold(event as PointerEvent)
         setCurrent(path)
@@ -23,16 +24,18 @@ function treeOf(paths: string[]) {
     }
     return { ...selection, click, setRows, rowAt: (path: string) => rowAt(path) as Row }
 }
-const [ctrl, shift] = [{ ctrlKey: true }, { shiftKey: true }]
+/** The key that `holdsMod` asks for on this platform. */
+const mod = isMac ? { metaKey: true } : { ctrlKey: true }
+const shift = { shiftKey: true }
 
-test("ctrl adds and removes a row, and starts with the one that was selected", () => {
+test("ctrl, or cmd on macOS, adds and removes a row, and starts with the one that was selected", () => {
     const { click, selected } = treeOf(["a", "b", "c", "d"])
     assert.equal(click("a"), false)
     assert.deepEqual(selected(), [])
-    assert.equal(click("c", ctrl), true)
-    click("d", ctrl)
+    assert.equal(click("c", mod), true)
+    click("d", mod)
     assert.deepEqual(selected(), ["a", "c", "d"])
-    click("c", ctrl)
+    click("c", mod)
     assert.deepEqual(selected(), ["a", "d"])
     click("b")
     assert.deepEqual(selected(), [])
@@ -45,7 +48,7 @@ test("shift selects the range from the last row without it, in both directions",
     assert.deepEqual(selected(), ["b", "c", "d"])
     click("a", shift)
     assert.deepEqual(selected(), ["a", "b"])
-    click("d", ctrl)
+    click("d", mod)
     click("c", shift)
     assert.deepEqual(selected(), ["c", "d"])
 })
@@ -65,7 +68,7 @@ test("enter opens a row also after a drag with shift, which has no click", () =>
 test("an action is about all selected rows only when it starts at one of them", () => {
     const tree = treeOf(["src", "src/a", "src/b", "x"])
     tree.click("src/a")
-    for (const path of ["src", "x"]) tree.click(path, ctrl)
+    for (const path of ["src", "x"]) tree.click(path, mod)
     assert.deepEqual(tree.actingOn(tree.rowAt("x")), ["src", "x"])
     assert.deepEqual(tree.actingOn(tree.rowAt("src/b")), ["src/b"])
     // One that is gone or in a closed folder cannot be seen, so it does not count.
