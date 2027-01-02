@@ -1,10 +1,11 @@
 import "./media.css"
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { isAllowed } from "../editor/large.ts"
 import { Question } from "../editor/question.tsx"
 import { isEditable } from "../editor/unsaved.ts"
-import { type Group, selectedIn, type Tab } from "../page/tabs.ts"
+import { textIn } from "../page/focus.ts"
+import { focusGroup, type Group, selectedIn, type Tab } from "../page/tabs.ts"
 import { Kept } from "../parts/kept.tsx"
 import { nameIn } from "../paths.ts"
 import { connection, fail, git, isOffline, RequestError, send, watch } from "../server.ts"
@@ -90,7 +91,7 @@ function createMedium({ isShown, path, address, input, news, took }: Source) {
 
 type Medium = ReturnType<typeof createMedium>
 
-/** A picture, a video or a sound as the browser shows it, and what is known about it. */
+/** A picture, a video, a sound or a PDF as the browser shows it, and what is known about it. */
 function MediumView(props: { medium: Medium; isShown: boolean }) {
     let stage!: HTMLDivElement
     const kind = typeOf(props.medium.path)?.split("/")[0]
@@ -135,42 +136,40 @@ function MediumView(props: { medium: Medium; isShown: boolean }) {
             <div class="stage" ref={stage} onScroll={remember}>
                 <Show when={!hasFailed() && props.medium.url()}>
                     {(url) => (
-                        <Show
-                            when={isPdf(props.medium.path)}
+                        <Switch
                             fallback={
-                                <Show
-                                    when={kind === "image"}
-                                    fallback={
-                                        <Dynamic
-                                            component={kind as "video"}
-                                            src={url()}
-                                            controls
-                                            onLoadedMetadata={({
-                                                currentTarget: { videoWidth, videoHeight },
-                                            }: {
-                                                currentTarget: HTMLVideoElement
-                                            }) => {
-                                                measure(videoWidth, videoHeight)
-                                                setOnlySound(kind === "video" && !videoWidth)
-                                            }}
-                                            onError={() => setFailed(true)}
-                                        />
-                                    }
-                                >
-                                    {/* biome-ignore lint/a11y/useKeyWithClickEvents: the browser has a zoom of its own for the keyboard */}
-                                    <img
-                                        src={url()}
-                                        alt={nameIn(props.medium.path)}
-                                        classList={{ real: isReal() }}
-                                        onLoad={({ currentTarget }) => measure(currentTarget.naturalWidth, currentTarget.naturalHeight)}
-                                        onError={() => setFailed(true)}
-                                        onClick={zoom}
-                                    />
-                                </Show>
+                                <Dynamic
+                                    component={kind as "video"}
+                                    src={url()}
+                                    controls
+                                    onLoadedMetadata={({
+                                        currentTarget: { videoWidth, videoHeight },
+                                    }: {
+                                        currentTarget: HTMLVideoElement
+                                    }) => {
+                                        measure(videoWidth, videoHeight)
+                                        setOnlySound(kind === "video" && !videoWidth)
+                                    }}
+                                    onError={() => setFailed(true)}
+                                />
                             }
                         >
-                            <iframe class="pdf" src={url()} title={nameIn(props.medium.path)} />
-                        </Show>
+                            <Match when={kind === "image"}>
+                                {/* biome-ignore lint/a11y/useKeyWithClickEvents: the browser has a zoom of its own for the keyboard */}
+                                <img
+                                    src={url()}
+                                    alt={nameIn(props.medium.path)}
+                                    classList={{ real: isReal() }}
+                                    onLoad={({ currentTarget }) => measure(currentTarget.naturalWidth, currentTarget.naturalHeight)}
+                                    onError={() => setFailed(true)}
+                                    onClick={zoom}
+                                />
+                            </Match>
+                            {/* A new address in the same frame would be a step of the history of the browser. */}
+                            <Match when={isPdf(props.medium.path) && url()} keyed>
+                                {(address) => <iframe src={address} title={nameIn(props.medium.path)} />}
+                            </Match>
+                        </Switch>
                     )}
                 </Show>
             </div>
@@ -228,6 +227,10 @@ function MediaTab(props: { tab: Tab; isShown: boolean }) {
 }
 
 export default function MediaView(props: { group: Group }) {
+    // The page hears of a click into a frame only because its window loses the focus.
+    const follow = () => setTimeout(() => document.activeElement?.matches(`${textIn(props.group.id)} iframe`) && focusGroup(props.group.id))
+    addEventListener("blur", follow)
+    onCleanup(() => removeEventListener("blur", follow))
     return (
         <For each={props.group.tabs.filter(showsMedia)}>
             {(tab) => (
