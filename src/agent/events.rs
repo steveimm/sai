@@ -16,7 +16,12 @@ pub enum Event {
     Task(String),
     /// The subagent has ended and will not read the tasks that waited.
     TasksDropped,
-    RunStarted,
+    /// Brings the values from the start of the run, because the whole answer can have arrived before this is read.
+    RunStarted {
+        started: Instant,
+        /// `Agent::generated` at that time.
+        generated: u64,
+    },
     RunEnded {
         outcome: Outcome,
     },

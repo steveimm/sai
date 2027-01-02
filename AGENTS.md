@@ -278,6 +278,7 @@ web/src/terminal/      sai and the shells
   An event has only what is new, or replaces the unread one before it.
   So the queue stays small while nobody reads it.
   See `Events::send`.
+  It can be read much later, so it brings the values of its time itself, as `Event::RunStarted` does.
 - `Agent::drive` is the only place where runs of the main agent start.
   Everything else changes the queue and wakes it.
 - Each message of the user in the queue has its own `Delivery`.

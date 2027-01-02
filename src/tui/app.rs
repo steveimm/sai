@@ -878,9 +878,8 @@ impl App {
         match event {
             Event::Task(text) => view.transcript.push_live(Cell::Task(text)),
             Event::TasksDropped => view.transcript.discard_live(),
-            Event::RunStarted => {
-                let generated = view.agent.generated.load(Ordering::Relaxed);
-                view.run = Some(Run { started: Instant::now(), generated, activity: None, retry: None });
+            Event::RunStarted { started, generated } => {
+                view.run = Some(Run { started, generated, activity: None, retry: None });
                 view.transcript.discard_live();
             }
             Event::RunEnded { outcome } => {
@@ -2493,6 +2492,17 @@ mod tests {
         for width in [90, 120] {
             assert!(draw_at(&mut app, width).contains("esc interrupt"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_counts_from_its_start_also_when_the_interface_hears_of_it_later() {
+        let mut app = app("late-start");
+        let id = app.agent.id.clone();
+        let started = Instant::now() - Duration::from_secs(5);
+        app.agent.generated.store(148, Ordering::Relaxed);
+        app.agent_event(&id, Event::RunStarted { started, generated: 100 });
+        let screen = draw(&mut app);
+        assert!(screen.contains("Working · 5s · 48 tokens · "), "{screen}");
     }
 
     #[tokio::test]
