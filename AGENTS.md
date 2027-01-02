@@ -594,8 +594,8 @@ web/src/terminal/      sai and the shells
 - The page loads the bytes of a picture with the token and makes a `blob:` of them, so no address works without it.
   An SVG is only shown in `<img>`, where its scripts never run, and from a `data:` address.
   The user can open the address of a picture in a tab, where the scripts of an SVG run, and those of a `blob:` could read the token.
-  A PDF is only shown in a `blob:` frame, which the viewer of the browser fills.
-  Its scripts can show dialogs, but reached neither the page, its storage nor the network, and bytes that are HTML never run there as a page.
+  A PDF is only shown in a `blob:` frame, where the viewer of Firefox has an origin of its own, `resource://pdf.js`.
+  So its scripts cannot reach the page or its storage, and bytes that are HTML never run, but a click on a link can replace the page.
 - A relative path of the page goes through `Project::resolve`, which follows links and refuses what is outside of the project.
   Renaming and deleting use `Project::place`, which does not follow them, or they would act on what the link leads to.
 - A whole path is that of a file outside, which only the user opens: with **ctrl+p**, a click on a path, or a definition.

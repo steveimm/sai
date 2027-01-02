@@ -268,7 +268,7 @@ The page keeps the groups, their tabs and their sizes for each folder.
 
 A click on an image shows it at its real size, and a second one fits it into the pane.
 The button at the right of the path switches between an SVG and its text.
-A PDF opens in the viewer of the browser, which has a search of its own.
+A PDF opens in the viewer of the browser, where **ctrl** and a click open a link in a new tab.
 The changes and the commits show such files before and after.
 
 | Key | Action |
