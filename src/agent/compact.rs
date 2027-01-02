@@ -81,14 +81,23 @@ impl Agent {
         let mut size = tokens_before.saturating_sub(kept_tokens) + tokens(instruction.len());
         let window = self.window();
         let mut room = window - config.compaction.reserve(window);
-        let on = |delta: Delta| match delta {
+        let mut before = self.generated.load(Ordering::Relaxed);
+        let mut bytes = 0;
+        let mut on = |delta: Delta| match delta {
             Delta::Text(text) | Delta::Reasoning(text) => {
-                self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
+                bytes += text.len();
+                self.generated.store(before + tokens(bytes), Ordering::Relaxed);
+            }
+            // It ends each attempt. Without a count, the estimate stays.
+            Delta::Usage(usage) => {
+                before += if usage.output > 0 { usage.output } else { tokens(bytes) };
+                bytes = 0;
+                self.generated.store(before, Ordering::Relaxed);
             }
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
             Delta::Retract => self.emit(Event::Retract),
             // The next request of the conversation says it too.
-            Delta::Warning(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) | Delta::Window(_) => {}
+            Delta::Warning(_) | Delta::Tool { .. } | Delta::Limits(_) | Delta::Window(_) => {}
         };
 
         let reply = loop {
@@ -112,7 +121,7 @@ impl Agent {
                 worker: None,
                 codex: None,
             };
-            match self.summarize(request, cancel, on).await {
+            match self.summarize(request, cancel, &mut on).await {
                 // A history that is still larger than its room cannot get any shorter.
                 Err(Failure::Overflow { limit, .. }) if size <= room => {
                     self.remember_refusal();

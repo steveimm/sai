@@ -161,7 +161,7 @@ pub struct Usage {
     /// All tokens of the prompt, also those from the cache and those that were written to it.
     pub input: u64,
     pub output: u64,
-    /// The part of `output` that went to reasoning. None when the server did not report it.
+    /// How many tokens went to reasoning, in all responses of an answer. None when the server did not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<u64>,
     pub cached: u64,
