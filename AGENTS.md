@@ -810,7 +810,7 @@ web/src/terminal/      sai and the shells
   the old one goes to the trash, and the new one takes its place.
   A move can fail for many reasons that no plan foresees, such as a read-only folder, and all of them show in the first step.
   It is one file after the other, and the end of the server waits for the one that is under way, see `merge::end`.
-  So only a crash can leave one file under the name `.sai-move-…`, with its old one in the trash.
+  So only a crash or a kill can leave a new file under the name `.sai-move-…`, and its old one is still in its place or in the trash.
 - A move can have thousands of rows, so nothing in it may search all rows, or change the open folders, for each path.
 - Folders are merged, and a link to a folder counts as a file, so nothing is written to where it leads.
   A file never replaces a folder, because all that is in it would go too.

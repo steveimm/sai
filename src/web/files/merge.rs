@@ -12,7 +12,7 @@ use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use crate::text::new_id;
+use crate::text::{head_str, new_id};
 use crate::web::api::Failure;
 use crate::web::files::{Rename, already_there, at, failed};
 use crate::web::git::trash;
@@ -23,6 +23,8 @@ use crate::web::work;
 const MAX_PROBLEMS: usize = 5;
 /// How the name starts that a new file has for the moment in which the old one goes to the trash.
 const ARRIVING: &str = ".sai-move-";
+/// How many bytes of its own name follow. Most drives allow 255 for the whole.
+const MAX_NAME: usize = 230;
 /// How long the end of the server waits for the file that is being replaced. Its drive can hang.
 const END_TIME: Duration = Duration::from_secs(1);
 
@@ -73,7 +75,7 @@ impl Step {
         if *has_ended {
             return Err(format!("{to} was not replaced, because sai serve has ended."));
         }
-        let beside = self.place.with_file_name(format!("{ARRIVING}{}", new_id()));
+        let beside = beside(&self.place);
         fs::rename(&self.new, &beside).map_err(|error| format!("{to} was not replaced, because {from} cannot be moved: {error}"))?;
         let back = |problem: String| match fs::rename(&beside, &self.new) {
             Ok(()) => problem,
@@ -88,6 +90,12 @@ impl Step {
         fs::rename(&beside, &self.place)
             .map_err(|error| back(format!("{to} is in the trash, and the new one cannot take its place: {error}.")))
     }
+}
+
+/// Another name in the same folder, which still says what the file is when a crash leaves it there.
+fn beside(place: &Path) -> PathBuf {
+    let name = place.file_name().unwrap_or_default().to_string_lossy();
+    place.with_file_name(format!("{ARRIVING}{}-{}", new_id(), head_str(&name, MAX_NAME)))
 }
 
 /// What a merge will do. It is made first, so that nothing has changed when the user has to be asked.
@@ -367,6 +375,17 @@ pub mod tests {
         assert_eq!(moved.len(), 2);
         assert_eq!(tree(project.folder()), ["lib/a: new", "lib/b: old", "lib/c: new"]);
         assert_eq!(tree(&root.path().join("trash/files")), ["a: old", "c: old"]);
+    }
+
+    #[test]
+    fn a_file_says_its_name_while_it_is_replaced() {
+        let name = beside(Path::new("lib/run.sh")).to_str().unwrap().to_string();
+        assert!(name.starts_with("lib/.sai-move-") && name.ends_with("-run.sh"), "{name}");
+        // As long as a name can be.
+        let long = "ü".repeat(127);
+        let (_root, project) = project(&[(&format!("new/{long}"), "new"), (&long, "old")]);
+        assert_eq!(send(&project, &[&format!("new/{long}")], "", &[&long]).unwrap().problem, None);
+        assert_eq!(fs::read_to_string(project.folder().join(&long)).unwrap(), "new");
     }
 
     #[test]
