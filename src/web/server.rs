@@ -32,7 +32,7 @@ const REQUEST_TIME: Duration = Duration::from_secs(10);
 const VISIT_TIME: Duration = Duration::from_secs(30);
 /// xterm.js adds its styles to the page and has no way to give them a nonce.
 const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
-                              media-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+                              media-src blob:; frame-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /// Everything that lives as long as `sai serve`.
 pub struct Server {

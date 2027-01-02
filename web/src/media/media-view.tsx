@@ -12,7 +12,7 @@ import { sizeOf } from "../size.ts"
 import type { OfChange } from "../types/OfChange.ts"
 import type { Opening } from "../types/Opening.ts"
 import type { SideOfCommit } from "../types/SideOfCommit.ts"
-import { isTextToo, showsMedia, typeOf } from "./media.ts"
+import { isPdf, isTextToo, showsMedia, typeOf } from "./media.ts"
 
 /** How many times its own duration a load is followed by a pause, for a file that is written all the time. */
 const PAUSE_FACTOR = 20
@@ -136,33 +136,40 @@ function MediumView(props: { medium: Medium; isShown: boolean }) {
                 <Show when={!hasFailed() && props.medium.url()}>
                     {(url) => (
                         <Show
-                            when={kind === "image"}
+                            when={isPdf(props.medium.path)}
                             fallback={
-                                <Dynamic
-                                    component={kind as "video"}
-                                    src={url()}
-                                    controls
-                                    onLoadedMetadata={({
-                                        currentTarget: { videoWidth, videoHeight },
-                                    }: {
-                                        currentTarget: HTMLVideoElement
-                                    }) => {
-                                        measure(videoWidth, videoHeight)
-                                        setOnlySound(kind === "video" && !videoWidth)
-                                    }}
-                                    onError={() => setFailed(true)}
-                                />
+                                <Show
+                                    when={kind === "image"}
+                                    fallback={
+                                        <Dynamic
+                                            component={kind as "video"}
+                                            src={url()}
+                                            controls
+                                            onLoadedMetadata={({
+                                                currentTarget: { videoWidth, videoHeight },
+                                            }: {
+                                                currentTarget: HTMLVideoElement
+                                            }) => {
+                                                measure(videoWidth, videoHeight)
+                                                setOnlySound(kind === "video" && !videoWidth)
+                                            }}
+                                            onError={() => setFailed(true)}
+                                        />
+                                    }
+                                >
+                                    {/* biome-ignore lint/a11y/useKeyWithClickEvents: the browser has a zoom of its own for the keyboard */}
+                                    <img
+                                        src={url()}
+                                        alt={nameIn(props.medium.path)}
+                                        classList={{ real: isReal() }}
+                                        onLoad={({ currentTarget }) => measure(currentTarget.naturalWidth, currentTarget.naturalHeight)}
+                                        onError={() => setFailed(true)}
+                                        onClick={zoom}
+                                    />
+                                </Show>
                             }
                         >
-                            {/* biome-ignore lint/a11y/useKeyWithClickEvents: the browser has a zoom of its own for the keyboard */}
-                            <img
-                                src={url()}
-                                alt={nameIn(props.medium.path)}
-                                classList={{ real: isReal() }}
-                                onLoad={({ currentTarget }) => measure(currentTarget.naturalWidth, currentTarget.naturalHeight)}
-                                onError={() => setFailed(true)}
-                                onClick={zoom}
-                            />
+                            <iframe class="pdf" src={url()} title={nameIn(props.medium.path)} />
                         </Show>
                     )}
                 </Show>
