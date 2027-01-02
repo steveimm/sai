@@ -32,7 +32,7 @@ message() {
   say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":'"$2"'}}'
   say '{"type":"assistant","session_id":"session-'$$'","uuid":"answer-'$$-$count'"}'
   [ -z "$4" ] || say "$4"
-  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"'$3'"},"usage":{"output_tokens":3}}}'
+  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"'$3'"},"usage":{"output_tokens":3'"$thought"'}}}'
   say '{"type":"stream_event","event":{"type":"message_stop"}}'
   [ $3 = tool_use ] || [ -n "$4" ] || say '{"type":"result","total_cost_usd":'$(total)'}'
 }
@@ -162,6 +162,12 @@ while hear; do
       # sai adds it when the message begins, so it can be called at its end.
       hear; request list '"tools/list"'; hear
       request call '"tools/call","params":{"name":"tool_search","_meta":{"claudecode/toolUseId":"call-'$$'"}}' ;;
+    *'Think first'*)
+      # Claude Code goes on by itself after a response that was cut.
+      thought=',"output_tokens_details":{"thinking_tokens":137}'
+      message '{"type":"thinking"}' '{"type":"thinking_delta","thinking":"A summary."}' max_tokens '{"type":"system"}'
+      thought=
+      message '{"type":"text"}' '{"type":"text_delta","text":"Done."}' end_turn ;;
     *'Use a wrong tool'*) refuse tool_use ;;
     *'Use a blocked tool'*) refuse refusal ;;
     *'Take your time'*) call bash '{\"command\":\"touch started; sleep 30\"}' ;;
@@ -388,6 +394,20 @@ fn claude_code_drops_a_refused_tool_call_and_resets_before_the_tool_result() {
     assert!(reset < result, "{log}");
     assert_eq!(log.matches(r#""subtype":"set_model""#).count(), 1, "{log}");
     assert_eq!(sandbox.usage(), [(30, 7), (5, 3)]);
+}
+
+#[test]
+fn a_thought_shows_the_tokens_that_claude_code_reports_also_in_a_loaded_session() {
+    let sandbox = sandbox("claude-thought");
+    let mut terminal = Terminal::start(command(&sandbox, &[]), "");
+    terminal.write("Think first\r");
+    terminal.wait_for("Done.");
+    terminal.wait_for("Thought · 137 tokens");
+    terminal.close();
+
+    let mut terminal = Terminal::start(command(&sandbox, &["-c"]), "");
+    terminal.wait_for("Thought · 137 tokens");
+    terminal.close();
 }
 
 #[test]

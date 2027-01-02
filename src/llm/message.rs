@@ -161,6 +161,9 @@ pub struct Usage {
     /// All tokens of the prompt, also those from the cache and those that were written to it.
     pub input: u64,
     pub output: u64,
+    /// How many tokens went to reasoning, in all responses of an answer. None when the server did not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<u64>,
     pub cached: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub written: u64,
@@ -177,12 +180,22 @@ impl Usage {
     pub fn total(&self) -> u64 {
         self.input + self.output
     }
+
+    /// The usage of an answer that goes on after an earlier response. Their thoughts are one, so it counts the reasoning of both.
+    pub fn after(self, earlier: Option<Self>) -> Self {
+        Self { reasoning: sum(earlier.and_then(|usage| usage.reasoning), self.reasoning), ..self }
+    }
+}
+
+fn sum(one: Option<u64>, other: Option<u64>) -> Option<u64> {
+    one.zip(other).map(|(one, other)| one + other).or(one).or(other)
 }
 
 impl AddAssign for Usage {
     fn add_assign(&mut self, other: Self) {
         self.input += other.input;
         self.output += other.output;
+        self.reasoning = sum(self.reasoning, other.reasoning);
         self.cached += other.cached;
         self.written += other.written;
         self.cost += other.cost;

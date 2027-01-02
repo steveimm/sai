@@ -42,6 +42,8 @@ pub enum Cell {
     Task(String),
     Thinking {
         text: String,
+        /// How many tokens the server has counted for it, which is more than the text when that is only a summary.
+        tokens: Option<u64>,
         live: bool,
         /// What a live thought has already cleaned, so a delta cleans only what is new.
         cleaned: Cleaned,
@@ -792,8 +794,9 @@ impl Cell {
         match self {
             Self::Prompt(text) => prompt_rows(text, width, None),
             Self::Task(text) => prompt_rows(text, width, Some(FROM_MAIN)),
-            Self::Thinking { text, live, cleaned } => {
-                let label = if *live { "Thinking".into() } else { format!("Thought · {}", count_tokens(tokens(text.len()))) };
+            Self::Thinking { text, tokens: counted, live, cleaned } => {
+                let count = counted.unwrap_or_else(|| tokens(text.len()));
+                let label = if *live { "Thinking".into() } else { format!("Thought · {}", count_tokens(count)) };
                 let mut rows = vec![Row::new(Span::styled(label, dim())).toggling()];
                 if *live {
                     // A delta only cleans the line that is still growing.
@@ -921,7 +924,7 @@ mod tests {
         let open = shown(&mut command, true);
         assert!(open.contains(";LAST") && open.contains("START") && open.ends_with("END"));
 
-        let mut thought = Cell::Thinking { text: long("START ", "END"), live: true, cleaned: Default::default() };
+        let mut thought = Cell::Thinking { text: long("START ", "END"), tokens: None, live: true, cleaned: Default::default() };
         assert!(shown(&mut thought, false).ends_with("END") && shown(&mut thought, true).contains("START"));
     }
 

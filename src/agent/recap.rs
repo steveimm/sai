@@ -127,7 +127,7 @@ mod tests {
     use crate::session::Session;
 
     /// A server that gives these answers with their finish reasons, one for each request, and keeps the requests.
-    /// With the reason "error", the text says why the request was refused.
+    /// With the reason "error", the text says why the request was refused. All others count 40 tokens.
     fn serve(answers: &'static [(&str, &str)]) -> (String, Arc<Mutex<Vec<Value>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -144,7 +144,10 @@ mod tests {
 
                 let chunk = match *finish {
                     "error" => json!({ "error": { "message": text } }),
-                    _ => json!({ "choices": [{ "delta": { "content": text }, "finish_reason": finish }] }),
+                    _ => json!({
+                        "choices": [{ "delta": { "content": text }, "finish_reason": finish }],
+                        "usage": { "completion_tokens": 40 },
+                    }),
                 };
                 let reply = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
                 write!(reader.get_mut(), "{reply}data: {chunk}\n\ndata: [DONE]\n\n").unwrap();
@@ -234,6 +237,7 @@ mod tests {
             assert_eq!(agent.session().context().len(), if goes_back { 3 } else { 2 });
             assert_eq!(freed(&agent), before - agent.context().0);
             assert!(freed(&agent) > 50_000);
+            assert_eq!(agent.generated.load(Ordering::Relaxed), 40);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }

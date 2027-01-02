@@ -38,6 +38,8 @@ pub struct Reply {
     /// The last part that Claude Code kept before the current response began.
     start_part: String,
     usage: Usage,
+    /// What the answer had used before the current response began.
+    earlier: Option<Usage>,
     stop: String,
     /// Whether the next text goes on in the middle of the last one.
     goes_on: bool,
@@ -64,6 +66,7 @@ impl Reply {
                 self.calls.clear();
                 self.goes_on = self.stop == "max_tokens" && (self.goes_on || self.ends_in_text);
                 self.stop.clear();
+                self.earlier = self.message.usage.or(self.earlier);
                 self.usage = Usage::default();
                 self.count(&event["message"]["usage"]);
 
@@ -83,7 +86,7 @@ impl Reply {
             Some("message_stop") => {
                 // Without a reason, the connection broke.
                 if !self.stop.is_empty() {
-                    self.message.usage = Some(self.usage);
+                    self.message.usage = Some(self.usage.after(self.earlier));
                     self.total += self.usage;
                     on(Delta::Usage(self.total));
                 }
@@ -294,6 +297,7 @@ impl Reply {
             self.usage.input = new + self.usage.written + self.usage.cached;
         }
         self.usage.output = tokens("output_tokens").unwrap_or(self.usage.output);
+        self.usage.reasoning = usage["output_tokens_details"]["thinking_tokens"].as_u64().or(self.usage.reasoning);
     }
 
     /// Ends the answer with the outcome that Claude Code reports.
@@ -463,6 +467,30 @@ mod tests {
         // Claude Code gives up at some point.
         assert!(reply.end(&json!({ "is_error": true, "result": "Too long" })).is_ok());
         assert_eq!(reply.message.stop, Stop::Length);
+    }
+
+    #[test]
+    fn the_reasoning_is_counted_for_all_responses_of_an_answer_that_stay() {
+        let response = |reason: &str, thinking: Option<u64>| {
+            let mut end = end(reason);
+            if let Some(count) = thinking {
+                end[0]["usage"]["output_tokens_details"] = json!({ "thinking_tokens": count });
+            }
+            let thought = block(json!({ "type": "thinking" }), &[json!({ "type": "thinking_delta", "thinking": "hm" })]);
+            [vec![begin()], thought, text("Yes."), kept("a"), end.to_vec()].concat()
+        };
+        let count = |responses: &[Vec<Value>]| {
+            let mut reply = reply();
+            read(&mut reply, &responses.concat());
+            reply.message.usage.unwrap().reasoning
+        };
+        assert_eq!(count(&[response("end_turn", None)]), None);
+        assert_eq!(count(&[response("end_turn", Some(5))]), Some(5));
+
+        // The thought of a refused response is gone, and that of a cut one goes on.
+        let (cut, refused) = (response("max_tokens", Some(5)), response("refusal", Some(40)));
+        assert_eq!(count(&[cut.clone(), refused, response("end_turn", Some(2))]), Some(7));
+        assert_eq!(count(&[cut, response("end_turn", None)]), Some(5));
     }
 
     #[test]

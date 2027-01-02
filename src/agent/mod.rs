@@ -1368,6 +1368,7 @@ impl Agent {
     pub async fn stream(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         let before = self.generated.load(Ordering::Relaxed);
         let mut bytes = 0;
+        let mut counted = 0;
         let mut drafts: Vec<usize> = Vec::new();
         let model = request.model.name();
         let mut attempts = vec![Assistant::default()];
@@ -1409,13 +1410,15 @@ impl Agent {
                         self.emit(Event::Retract);
                     }
                     Delta::Warning(text) => self.emit(Event::Warning(text.into())),
-                    Delta::Window(_) | Delta::Usage(_) | Delta::Limits(_) => {}
+                    // Of all responses of the answer, while the usage of the message is that of the last one.
+                    Delta::Usage(usage) => counted = usage.output,
+                    Delta::Window(_) | Delta::Limits(_) => {}
                 }
                 self.generated.store(before + tokens(bytes), Ordering::Relaxed);
             })
             .await;
-        if let Ok(Assistant { usage: Some(usage), .. }) = &result {
-            self.generated.store(before + usage.output, Ordering::Relaxed);
+        if result.is_ok() && counted > 0 {
+            self.generated.store(before + counted, Ordering::Relaxed);
         }
 
         // The last one of those with the most.

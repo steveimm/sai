@@ -377,7 +377,7 @@ impl Transcript {
             text.push_str(delta);
             *layout = None;
         } else if !delta.trim().is_empty() {
-            self.push_live(Cell::Thinking { text: delta.trim_start().into(), live: true, cleaned: Default::default() });
+            self.push_live(Cell::Thinking { text: delta.trim_start().into(), tokens: None, live: true, cleaned: Default::default() });
         }
     }
 
@@ -425,7 +425,9 @@ impl Transcript {
     fn finish_response(&mut self, message: &Assistant) {
         let mut cells = Vec::new();
         if let Some(reasoning) = message.reasoning.as_ref().filter(|reasoning| !reasoning.text.trim().is_empty()) {
-            cells.push(Cell::Thinking { text: reasoning.text.clone(), live: false, cleaned: Default::default() });
+            // Some servers report zero when they do not count it.
+            let tokens = message.usage.and_then(|usage| usage.reasoning).filter(|count| *count > 0);
+            cells.push(Cell::Thinking { text: reasoning.text.clone(), tokens, live: false, cleaned: Default::default() });
         }
         if !message.text.trim().is_empty() {
             cells.push(Cell::answer(message.text.trim()));
@@ -1786,6 +1788,26 @@ mod tests {
     }
 
     #[test]
+    fn a_thought_has_the_reported_count_or_else_an_estimate() {
+        let label = |usage: &str| {
+            let reasoning = r#""reasoning":{"field":"reasoning","text":"A summary."}"#;
+            let entry = format!(r#"{{"type":"message","role":"assistant","text":"Yes.",{reasoning},"model":"m",{usage}"stop":"end"}}"#);
+            let entry: Entry = serde_json::from_str(&entry).unwrap();
+            let mut transcript = Transcript::default();
+            transcript.reasoning("A summary.");
+            assert_eq!(draw(&mut transcript, 20)[0], "• Thinking");
+            transcript.add(0, &entry);
+            draw(&mut transcript, 20)[0].clone()
+        };
+        assert_eq!(label(r#""usage":{"input":9,"output":140,"reasoning":137,"cached":0},"#), "• Thought · 137 tokens");
+        for not_reported in
+            [r#""usage":{"input":9,"output":140,"reasoning":0,"cached":0},"#, r#""usage":{"input":9,"output":140,"cached":0},"#, ""]
+        {
+            assert_eq!(label(not_reported), "• Thought · 2 tokens");
+        }
+    }
+
+    #[test]
     fn finished_calls_become_one_line_when_something_follows() {
         let mut transcript = Transcript::default();
         let call = |transcript: &mut Transcript, id: &str, name: &str, arguments: &str, status| {
@@ -1794,7 +1816,7 @@ mod tests {
         };
         call(&mut transcript, "1", "read", r#"{"path":"a"}"#, ToolStatus::Completed);
         call(&mut transcript, "2", "read", r#"{"path":"a","offset":9}"#, ToolStatus::Completed);
-        transcript.push(Cell::Thinking { text: "Hm".into(), live: false, cleaned: Default::default() });
+        transcript.push(Cell::Thinking { text: "Hm".into(), tokens: None, live: false, cleaned: Default::default() });
         call(&mut transcript, "3", "bash", r#"{"command":"ls"}"#, ToolStatus::Failed);
         assert!(draw(&mut transcript, 20).contains(&"✗ bash ls".to_string()));
 
@@ -2152,9 +2174,9 @@ mod tests {
     #[test]
     fn shown_thoughts_do_not_fold_together_with_calls() {
         let mut transcript = Transcript::default();
-        transcript.push(Cell::Thinking { text: "One\nuno".into(), live: false, cleaned: Default::default() });
+        transcript.push(Cell::Thinking { text: "One\nuno".into(), tokens: None, live: false, cleaned: Default::default() });
         bash(&mut transcript, "a", 1);
-        transcript.push(Cell::Thinking { text: "Two\ndos".into(), live: false, cleaned: Default::default() });
+        transcript.push(Cell::Thinking { text: "Two\ndos".into(), tokens: None, live: false, cleaned: Default::default() });
         bash(&mut transcript, "b", 1);
         transcript.push(Cell::answer("Done."));
         transcript.reasoning("Three\ntres");

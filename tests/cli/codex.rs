@@ -14,7 +14,7 @@ item() {
   say '{"method":"rawResponseItem/completed","params":{"turnId":"turn","item":{"type":"function_call","call_id":"'$1'"}}}'
 }
 completed() {
-  say '{"method":"rawResponse/completed","params":{"turnId":"turn","usage":{"inputTokens":'$1',"outputTokens":'$2'}}}'
+  say '{"method":"rawResponse/completed","params":{"turnId":"turn","usage":{"inputTokens":'$1',"outputTokens":'$2${3:+,\"reasoningOutputTokens\":$3}'}}}'
 }
 hear() { IFS= read -r reply && say "$reply" >> "$HOME/log"; }
 while IFS= read -r line; do
@@ -55,6 +55,18 @@ while IFS= read -r line; do
         say '{"method":"item/agentMessage/delta","params":{"delta":"Summary."}}'
         say '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"Summary."}}}'
         completed 14 1
+        say '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+        exit
+      fi
+      if [ -e "$HOME/goes-on" ]; then
+        # Codex asks again by itself after a response without calls that does not end the turn.
+        completed 9 40 30
+        item first
+        say '{"method":"item/tool/call","id":91,"params":{"turnId":"turn","tool":"bash","callId":"first","arguments":{"command":"until [ -e go ]; do sleep 0.05; done"}}}'
+        completed 50 8 5
+        hear || exit 1
+        say '{"method":"item/agentMessage/delta","params":{"delta":"Done."}}'
+        completed 60 2 1
         say '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
         exit
       fi
@@ -219,6 +231,27 @@ fn a_late_count_does_not_replace_the_usage_of_the_next_call() {
     assert_eq!(counts, [9, 200, 14]);
     let log = std::fs::read_to_string(sandbox.path("home/log")).unwrap();
     assert_eq!(log.matches(&text).count(), 2);
+}
+
+#[test]
+fn all_responses_of_an_answer_count_for_it_and_not_for_the_next_one() {
+    let sandbox = Sandbox::new("codex-goes-on", |_, _| text("Not asked."));
+    sandbox.write("home/config.toml", CONFIG);
+    sandbox.write("home/goes-on", "");
+    let mut terminal = Terminal::start(command(&sandbox, &[]), "");
+    terminal.write("Wait for go\r");
+    terminal.wait_for("48 tokens");
+    sandbox.write("work/go", "");
+    terminal.wait_for("Done.");
+    terminal.close();
+    assert_eq!(sandbox.usage(), [(59, 48), (60, 2)]);
+
+    // The input and output of an answer are those of its last response, because they measure the context.
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    let entries = session.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let answers = entries.filter(|entry| entry["role"] == "assistant").map(|entry| entry["usage"].clone());
+    let counts: Vec<_> = answers.map(|usage| ["input", "output", "reasoning"].map(|key| usage[key].as_u64().unwrap())).collect();
+    assert_eq!(counts, [[50, 8, 35], [60, 2, 1]]);
 }
 
 #[test]

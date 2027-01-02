@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn the_cache_is_shown_only_when_the_server_reported_it() {
-        let usage = |cached, written| Usage { input: 120_000, cached, written, output: 4_000, cost: 0.0 };
+        let usage = |cached, written| Usage { input: 120_000, cached, written, output: 4_000, ..Usage::default() };
         assert_eq!(used_line(&usage(0, 0)), "  120k input · 4.0k output");
         assert_eq!(used_line(&usage(90_000, 8_000)), "  120k input, 90k cached, 8.0k written · 4.0k output");
         assert_eq!(used_line(&usage(90_000, 0)), "  120k input, 90k cached · 4.0k output");
