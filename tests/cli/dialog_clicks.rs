@@ -29,6 +29,8 @@ fn clicks_select_a_field_save_the_variable_and_confirm_its_deletion() {
     terminal.wait_for("esc cancel");
     assert!(!terminal.has("enter delete"));
     terminal.click_text("esc cancel");
+    // A frame in the new size between press and release would move the hint.
+    terminal.wait_until_gone("esc cancel");
     terminal.resize(80, 24);
     terminal.wait_for("Environment variables");
     assert!(fs::read_to_string(&config).unwrap().contains("walrus"));
@@ -76,6 +78,7 @@ fn a_provider_option_can_be_chosen_without_pressing_tab() {
     let sandbox = Sandbox::new("provider-click", |_, _| text("Hello."));
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     terminal.resize(105, 28);
+    terminal.wait_for("Ask anything");
     terminal.write("/provider openai-chat-completions\r");
     terminal.wait_for("Add a provider");
     terminal.click_text("○ medium");
@@ -118,6 +121,8 @@ fn keys_cannot_act_on_a_hidden_item_or_field() {
     terminal.click_text("esc close");
     terminal.wait_for("Ask anything");
     terminal.resize(80, 24);
+    // sai can draw in the new size before it reads the resize, which would then drop a click on that frame.
+    terminal.wait_for("Ask anything");
     terminal.write("/env\r");
     terminal.click_text("a add");
     terminal.click_text("enter save");

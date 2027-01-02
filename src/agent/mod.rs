@@ -1018,7 +1018,7 @@ impl Agent {
         if self.closed.load(Ordering::Relaxed) {
             cancel.cancel();
         }
-        self.emit(Event::RunStarted);
+        self.emit(Event::RunStarted { started: Instant::now(), generated: self.generated.load(Ordering::Relaxed) });
         cancel
     }
 
