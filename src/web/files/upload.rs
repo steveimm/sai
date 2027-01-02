@@ -1,7 +1,6 @@
 //! Takes files and folders from the computer with the browser. All of an upload is one request, so nothing is left of one that breaks off.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -16,14 +15,13 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use crate::files::TemporaryFolder;
+use crate::files::{TemporaryFolder, close};
 use crate::web::api::{self, Failure, MAX_BODY, Reply};
-use crate::web::files::{already_there, failed};
-use crate::web::git::trash;
+use crate::web::files::{already_there, failed, to_trash};
 use crate::web::project::Project;
 use crate::web::work;
 
-/// How the folder starts in which an upload waits until it is complete.
+/// How the folder starts in which an upload waits until it is complete. The tree shows it, because one can be left behind, such as by a crash.
 const UNFINISHED: &str = ".sai-upload-";
 /// After this time without a byte, the other computer is gone, such as in another network.
 const SILENCE: Duration = Duration::from_secs(60);
@@ -62,11 +60,6 @@ pub struct Item {
     size: Option<u64>,
 }
 
-/// Whether a folder belongs to an upload that still runs.
-pub fn is_unfinished(name: &OsStr) -> bool {
-    name.as_encoded_bytes().starts_with(UNFINISHED.as_bytes())
-}
-
 /// The path comes from another computer. With only names in it, it stays in its folder.
 fn check(path: &str) -> Result<(), Failure> {
     if path.split('/').all(|name| !["", ".", ".."].contains(&name) && !name.contains('\0')) {
@@ -79,10 +72,17 @@ fn at(folder: &str, path: &str) -> String {
     if folder.is_empty() { path.into() } else { format!("{folder}/{path}") }
 }
 
+fn make_waiting(place: &Path, folder: &str) -> Result<TemporaryFolder, Failure> {
+    let name = if folder.is_empty() { "this folder" } else { folder };
+    TemporaryFolder::with_prefix(place, UNFINISHED).map_err(|error| failed("write to", name, &error))
+}
+
 /// Which of these names exist already, so that the page can ask the user.
+/// A folder that takes no files is refused here, because the next answer comes only after all of them were sent.
 pub fn existing(project: &Project, Arriving { folder, names }: Arriving) -> Result<Vec<String>, Failure> {
-    let place = project.resolve(folder)?;
+    let place = project.resolve(&folder)?;
     names.iter().try_for_each(|name| check(name))?;
+    make_waiting(&place, &folder)?;
     Ok(names.into_iter().filter(|name| place.join(name).symlink_metadata().is_ok()).collect())
 }
 
@@ -132,10 +132,7 @@ fn receive(project: &Project, size: usize, body: &mut impl Read) -> Result<(), F
     items.iter().try_for_each(|item| check(&item.path))?;
 
     let place = project.resolve(&folder)?;
-    let waiting = TemporaryFolder::with_prefix(&place, UNFINISHED).map_err(|error| {
-        let name = if folder.is_empty() { "this folder" } else { &folder };
-        failed("write to", name, &error)
-    })?;
+    let waiting = make_waiting(&place, &folder)?;
     let files = waiting.path().join("files");
     // Next to the files and not with them, because one of them can have this name.
     let prepared = fs::write(waiting.path().join(".gitignore"), "*\n").and_then(|()| fs::create_dir(&files));
@@ -146,6 +143,8 @@ fn receive(project: &Project, size: usize, body: &mut impl Read) -> Result<(), F
 
     let names: BTreeSet<&str> = items.iter().filter_map(|item| item.path.split('/').next()).collect();
     let _lock = project.lock_files();
+    // A link that leads elsewhere can have taken the place of the folder in the meantime.
+    let place = project.resolve(&folder).ok().filter(|now| *now == place).ok_or_else(|| gone(&folder))?;
     let mut problems = Vec::new();
     for name in names {
         let path = at(&folder, name);
@@ -160,12 +159,23 @@ fn receive(project: &Project, size: usize, body: &mut impl Read) -> Result<(), F
 fn receive_item(place: &Path, size: Option<u64>, body: &mut impl Read) -> io::Result<()> {
     let Some(size) = size else { return fs::create_dir_all(place) };
     fs::create_dir_all(place.parent().unwrap_or(place))?;
-    let written = io::copy(&mut body.take(size), &mut File::create_new(place)?)?;
-    if written == size { Ok(()) } else { Err(io::Error::other("the connection has ended")) }
+    let mut file = File::create_new(place)?;
+    if io::copy(&mut body.take(size), &mut file)? < size {
+        return Err(io::Error::other("the connection has ended"));
+    }
+    close(file)
+}
+
+fn gone(path: &str) -> Failure {
+    let name = if path.is_empty() { "Nothing" } else { path };
+    let error = format!("{name} was not uploaded, because the folder of the upload was moved or deleted in the meantime.");
+    Failure::new(StatusCode::CONFLICT, error)
 }
 
 /// Moves a complete file or folder to its place. What it replaces goes to the trash, because the user has not seen what is in it.
 fn put(project: &Project, new: &Path, place: &Path, path: &str, can_replace: bool) -> Result<(), Failure> {
+    // The agent can delete ignored files at any time, and nothing may go to the trash for a file that is gone.
+    new.symlink_metadata().map_err(|_| gone(path))?;
     if let Ok(old) = place.symlink_metadata() {
         if !can_replace {
             return Err(already_there(path));
@@ -174,10 +184,7 @@ fn put(project: &Project, new: &Path, place: &Path, path: &str, can_replace: boo
         if old.is_file() && new.is_file() {
             let _ = fs::set_permissions(new, fs::Permissions::from_mode(old.permissions().mode() & 0o777));
         }
-        if let Some((_, reason)) = trash::send(project.folder(), vec![place.into()]).pop() {
-            let error = format!("{path} was not replaced, because it cannot go to the trash: {reason}");
-            return Err(Failure::new(StatusCode::CONFLICT, error));
-        }
+        to_trash(project, place, path)?;
     }
     fs::rename(new, place).map_err(|error| failed("upload", path, &error))
 }
@@ -276,6 +283,69 @@ mod tests {
         assert_eq!(names(&trash), ["link", "run.sh", "src"]);
         assert_eq!(fs::read_to_string(trash.join("src/mine")).unwrap(), "mine");
         assert_eq!(fs::read_to_string(root.path().join("other/kept")).unwrap(), "kept");
+    }
+
+    /// Does something as soon as the files are sent, which is before they are moved to their place.
+    struct Before<'a, Work: FnMut()>(&'a [u8], Work);
+
+    impl<Work: FnMut()> Read for Before<'_, Work> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let count = self.0.read(buffer)?;
+            if self.0.is_empty() {
+                (self.1)();
+            }
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn an_old_file_stays_when_the_new_one_is_gone() {
+        let run = |change: &dyn Fn(&Path)| {
+            let (root, project) = project(&[("src/a", "old")]);
+            fs::write(root.path().join("other/a"), "outside").unwrap();
+            let head = json!({ "folder": "src", "replaced": ["a"], "items": [{ "path": "a", "size": 3 }] }).to_string();
+            let body = format!("{head}new");
+            let result = receive(&project, head.len(), &mut Before(body.as_bytes(), || change(root.path())));
+            assert!(result.unwrap_err().error.ends_with("because the folder of the upload was moved or deleted in the meantime."));
+            assert!(!root.path().join("trash").exists());
+            assert_eq!(fs::read_to_string(root.path().join("other/a")).unwrap(), "outside");
+            root
+        };
+        let src = |root: &Path| root.join("work/src");
+        let root = run(&|root| {
+            let waiting = fs::read_dir(src(root)).unwrap().flatten().find(|entry| entry.file_name() != "a").unwrap();
+            let _ = fs::remove_dir_all(waiting.path());
+        });
+        assert_eq!(fs::read_to_string(src(root.path()).join("a")).unwrap(), "old");
+
+        let root = run(&|root| {
+            if fs::rename(src(root), root.join("work/moved")).is_ok() {
+                fs::create_dir(src(root)).unwrap();
+                fs::write(src(root).join("a"), "another").unwrap();
+            }
+        });
+        assert_eq!(fs::read_to_string(src(root.path()).join("a")).unwrap(), "another");
+        // The link can also lead to the folder itself, which is outside now.
+        for target in ["../other", "../moved"] {
+            run(&|root| {
+                if !src(root).is_symlink() {
+                    fs::rename(src(root), root.join("moved")).unwrap();
+                    symlink(target, src(root)).unwrap();
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_folder_that_takes_no_files_is_refused_before_they_are_sent() {
+        let (_root, project) = project(&[("src/a", "a")]);
+        let src = project.folder().join("src");
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o555)).unwrap();
+        // The superuser may write everywhere.
+        let is_closed = File::create(src.join("probe")).is_err();
+        let result = existing(&project, Arriving { folder: "src".into(), names: vec!["b".into()] });
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!is_closed || result.unwrap_err().error.starts_with("Cannot write to src: "));
     }
 
     #[test]

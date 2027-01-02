@@ -24,6 +24,7 @@ use crate::find::walker;
 use crate::text::{NO_HASH, clip};
 use crate::tools::read::HEAD_BYTES;
 use crate::web::api::{self, Failure, Reply};
+use crate::web::git::trash;
 use crate::web::project::Project;
 use crate::web::work;
 
@@ -151,7 +152,7 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
 
     let mut entries: Vec<Entry> = found
         .into_iter()
-        .filter(|entry| !is_hidden(&entry.file_name()))
+        .filter(|entry| entry.file_name() != ".git")
         .filter_map(|entry| {
             let (name, is_folder) = (entry.file_name(), is_folder(&entry));
             let is_ignored = !not_ignored.contains(&name);
@@ -164,11 +165,6 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
         entries.iter_mut().for_each(|entry| add_inner(entry, folder.join(&entry.name)));
     }
     Ok(entries)
-}
-
-/// What the tree never shows.
-fn is_hidden(name: &OsStr) -> bool {
-    name == ".git" || upload::is_unfinished(name)
 }
 
 /// The names in a folder that git does not ignore.
@@ -193,7 +189,7 @@ fn add_inner(entry: &mut Entry, mut place: PathBuf) {
 }
 
 fn only_folder_in(place: &Path) -> Option<String> {
-    let mut entries = fs::read_dir(place).ok()?.filter(|entry| entry.as_ref().map_or(true, |entry| !is_hidden(&entry.file_name())));
+    let mut entries = fs::read_dir(place).ok()?.filter(|entry| entry.as_ref().map_or(true, |entry| entry.file_name() != ".git"));
     let first = entries.next()?.ok()?;
     let is_only = entries.next().is_none() && first.file_type().ok()?.is_dir();
     is_only.then(|| first.file_name().into_string().ok())?
@@ -417,6 +413,13 @@ pub fn save_all(project: &Project, Together { files }: Together) -> Result<(), F
 
 fn already_there(path: &str) -> Failure {
     Failure::new(StatusCode::CONFLICT, format!("{path} already exists."))
+}
+
+/// Takes away what the user wants to replace, in a way that he can undo.
+fn to_trash(project: &Project, place: &Path, path: &str) -> Result<(), Failure> {
+    let Some((_, reason)) = trash::send(project.folder(), vec![place.into()]).pop() else { return Ok(()) };
+    let error = format!("{path} was not replaced, because it cannot go to the trash: {reason}");
+    Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// Creates the folders above it too.

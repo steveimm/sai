@@ -88,8 +88,11 @@ fn write_in_place(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut file = File::options().write(true).create(true).truncate(false).open(path)?;
     file.write_all(data)?;
     file.set_len(data.len() as u64)?;
+    close(file)
+}
 
-    // Network drives can report a full disk only here.
+/// Network drives can report a full disk only here, and dropping a file hides that.
+pub fn close(file: File) -> std::io::Result<()> {
     if unsafe { libc::close(file.into_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 

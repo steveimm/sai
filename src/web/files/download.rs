@@ -1,7 +1,7 @@
 //! Sends files and folders to the computer with the browser. A folder becomes one zip file, because Firefox cannot write into a folder.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, DirEntry, File, Metadata};
 use std::io::{self, BufWriter, ErrorKind, Read, Write};
@@ -22,7 +22,7 @@ use zip::write::SimpleFileOptions;
 use crate::files::regular_file;
 use crate::text::{first_names, secret};
 use crate::web::api::{self, Failure, Reply};
-use crate::web::files::{CHUNK, Location, failed, send_parts, upload};
+use crate::web::files::{CHUNK, Location, failed, send_parts};
 use crate::web::project::Project;
 use crate::web::work;
 
@@ -37,21 +37,23 @@ pub struct Downloads(Mutex<HashMap<String, Ticket>>);
 
 struct Ticket {
     path: String,
+    /// What the page knows to be missing.
+    left_out: HashSet<String>,
     made: Instant,
 }
 
 impl Downloads {
-    fn add(&self, path: String) -> io::Result<String> {
+    fn add(&self, path: String, left_out: HashSet<String>) -> io::Result<String> {
         let name = secret()?;
         let mut tickets = self.0.lock().unwrap();
         tickets.retain(|_, ticket| ticket.made.elapsed() < MAX_AGE);
-        tickets.insert(name.clone(), Ticket { path, made: Instant::now() });
+        tickets.insert(name.clone(), Ticket { path, left_out, made: Instant::now() });
         Ok(name)
     }
 
-    fn take(&self, name: &str) -> Option<String> {
+    fn take(&self, name: &str) -> Option<Ticket> {
         let ticket = self.0.lock().unwrap().remove(name)?;
-        (ticket.made.elapsed() < MAX_AGE).then_some(ticket.path)
+        (ticket.made.elapsed() < MAX_AGE).then_some(ticket)
     }
 }
 
@@ -61,7 +63,7 @@ impl Downloads {
 pub struct Ready {
     /// It works once and without the token, because a link of the page cannot send one.
     address: String,
-    /// Names what is missing in the zip file, because it cannot be read.
+    /// Names what is missing in the zip file, because it cannot be read, or because its name is not UTF-8.
     left_out: Option<String>,
 }
 
@@ -75,17 +77,17 @@ pub fn prepare(project: &Project, Location { path }: Location) -> Result<Ready, 
     let place = project.resolve(&path)?;
     let look = || if place.is_dir() { walk(&place, |_, _, _| Ok(())) } else { open(&place).map(|_| Vec::new()) };
     let left_out = look().map_err(|error| failed("read", &name_of(project, &path), &error))?;
-    let ticket = project.downloads.add(path).map_err(|error| {
+    let names = (!left_out.is_empty()).then(|| first_names(&left_out));
+    let ticket = project.downloads.add(path, left_out.into_iter().collect()).map_err(|error| {
         let error = format!("Cannot make an address for the download: {error}");
         Failure::new(StatusCode::INTERNAL_SERVER_ERROR, error)
     })?;
-    let left_out = (!left_out.is_empty()).then(|| first_names(&left_out));
-    Ok(Ready { address: format!("/project/{}/download/{ticket}", project.id()), left_out })
+    Ok(Ready { address: format!("/project/{}/download/{ticket}", project.id()), left_out: names })
 }
 
 /// Answers the browser itself, which has only the address.
 pub async fn send(project: Arc<Project>, ticket: &str) -> Result<Reply, Failure> {
-    let Some(path) = project.downloads.take(ticket) else {
+    let Some(Ticket { path, left_out, .. }) = project.downloads.take(ticket) else {
         return Err(Failure::new(StatusCode::NOT_FOUND, "This download is out of date. Start it again in the page."));
     };
     let find = move || {
@@ -100,7 +102,7 @@ pub async fn send(project: Arc<Project>, ticket: &str) -> Result<Reply, Failure>
     let reply = api::attachment(api::stream(parts), &if size.is_some() { name.clone() } else { format!("{name}.zip") }, size);
     tokio::task::spawn_blocking(move || match file {
         Some((file, metadata)) => send_parts(file.take(metadata.len()), &page),
-        None => pack(&place, &name, page),
+        None => pack(&place, &name, &left_out, page),
     });
     Ok(reply)
 }
@@ -137,7 +139,7 @@ fn look(entry: &DirEntry) -> io::Result<Option<(Found, Metadata)>> {
 }
 
 /// Goes through a folder and all folders in it. A link is never followed, so this ends and stays inside.
-/// Returns what cannot be read. What is gone in the meantime is no loss.
+/// Returns what cannot be read, and what has a name that no zip file can have. What is gone in the meantime is no loss.
 fn walk(top: &Path, mut take: impl FnMut(&str, Found, &Metadata) -> io::Result<()>) -> io::Result<Vec<String>> {
     let (mut left_out, mut folders) = (Vec::new(), vec![String::new()]);
     let is_loss = |error: &io::Error| error.kind() != ErrorKind::NotFound;
@@ -150,18 +152,21 @@ fn walk(top: &Path, mut take: impl FnMut(&str, Found, &Metadata) -> io::Result<(
                 continue;
             }
         };
-        for entry in entries.iter().filter(|entry| !upload::is_unfinished(&entry.file_name())) {
+        for entry in &entries {
             let name = entry.file_name();
             let path = PathBuf::from(&folder).join(&name);
-            let (Some(path), Ok(found)) = (
-                path.to_str(),
-                look(entry).inspect_err(|error| {
-                    left_out.extend(is_loss(error).then(|| path.to_string_lossy().into_owned()));
-                }),
-            ) else {
+            let Some(path) = path.to_str() else {
+                left_out.push(path.to_string_lossy().into_owned());
                 continue;
             };
-            let Some((found, metadata)) = found else { continue };
+            let (found, metadata) = match look(entry) {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(error) => {
+                    left_out.extend(is_loss(&error).then(|| path.into()));
+                    continue;
+                }
+            };
             if matches!(found, Found::Folder) {
                 folders.push(path.into());
             }
@@ -192,7 +197,8 @@ impl Write for Output {
 }
 
 /// Sends a folder as a zip file with this folder in it. After an error, the connection breaks off, so the browser knows that it is incomplete.
-fn pack(top: &Path, name: &str, page: mpsc::Sender<io::Result<Bytes>>) {
+/// That also happens when something is missing that is not in `known`, because the page can no longer say so.
+fn pack(top: &Path, name: &str, known: &HashSet<String>, page: mpsc::Sender<io::Result<Bytes>>) {
     let is_over = Rc::new(Cell::new(false));
     let output = Output { page: page.clone(), is_over: is_over.clone() };
     let mut archive = ZipWriter::new_stream(BufWriter::with_capacity(CHUNK, output));
@@ -209,9 +215,13 @@ fn pack(top: &Path, name: &str, page: mpsc::Sender<io::Result<Bytes>>) {
         Ok(())
     };
     let packed = top.metadata().and_then(|metadata| add("", Found::Folder, &metadata)).and_then(|()| walk(top, &mut add));
+    let packed = packed.and_then(|left_out| match left_out.iter().find(|path| !known.contains(*path)) {
+        Some(path) => Err(io::Error::other(format!("{path} cannot be read any more"))),
+        None => Ok(()),
+    });
     // An archive that is dropped writes its end, which would make it look complete.
     is_over.set(is_over.get() || packed.is_err());
-    let ended = packed.and_then(|_| Ok(archive.finish()?.into_inner().into_inner()?));
+    let ended = packed.and_then(|()| Ok(archive.finish()?.into_inner().into_inner()?));
     if let Err(error) = ended {
         let _ = page.blocking_send(Err(error));
     }
@@ -235,6 +245,7 @@ fn options(metadata: &Metadata) -> SimpleFileOptions {
 mod tests {
     use std::collections::BTreeMap;
     use std::io::Cursor;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use http_body_util::BodyExt;
@@ -313,13 +324,12 @@ mod tests {
     #[tokio::test]
     async fn a_folder_arrives_with_all_that_is_in_it_and_nothing_from_outside() {
         let large = vec![b'a'; CHUNK * 4];
-        let files: [(&str, &[u8]); 6] = [
+        let files: [(&str, &[u8]); 5] = [
             (".gitignore", b"*.log\n"),
             ("src/a.log", b"ignored"),
             ("src/.git/config", b"[core]"),
             ("src/deep/er/ü", b"text"),
             ("src/large", &large),
-            ("src/.sai-upload-1/files/a", b"half"),
         ];
         let (root, project) = project(&files);
         fs::write(root.path().join("other/secret"), "secret").unwrap();
@@ -366,6 +376,7 @@ mod tests {
         let set = |path: &str, mode: u32| fs::set_permissions(data.join(path), fs::Permissions::from_mode(mode)).unwrap();
         set("closed", 0);
         set("folder", 0);
+        fs::write(data.join(OsStr::from_bytes(b"caf\xe9")), "").unwrap();
         // The superuser may read everything.
         if File::open(data.join("closed")).is_ok() {
             return;
@@ -377,9 +388,15 @@ mod tests {
         set("folder", 0o755);
         let mut names: Vec<_> = left_out.as_deref().unwrap().split(", ").collect();
         names.sort();
-        assert_eq!(names, ["closed", "folder"]);
+        assert_eq!(names, ["caf\u{fffd}", "closed", "folder"]);
         assert_eq!(entries.into_keys().collect::<Vec<_>>(), ["data/", "data/folder/", "data/open"]);
         assert!(alone.1.starts_with("Cannot read closed: "), "{}", alone.1);
+
+        // The page cannot say that another one is missing by now, so the download has to fail.
+        let ready = prepared(&project, "data").unwrap();
+        set("open", 0);
+        let reply = send(project.clone(), ticket(&ready)).await.unwrap();
+        assert!(reply.into_body().collect().await.is_err());
     }
 
     #[tokio::test]
@@ -406,13 +423,13 @@ mod tests {
     fn an_archive_that_breaks_off_does_not_look_complete() {
         let (_root, project) = project(&[("src/a", "a")]);
         let (page, mut parts) = mpsc::channel(10);
-        pack(&project.folder().join("gone"), "gone", page);
+        pack(&project.folder().join("gone"), "gone", &HashSet::new(), page);
         assert!(parts.blocking_recv().unwrap().is_err());
         assert!(parts.blocking_recv().is_none());
 
         // The user has cancelled it.
         let (page, parts) = mpsc::channel(10);
         drop(parts);
-        pack(&project.folder().join("src"), "src", page);
+        pack(&project.folder().join("src"), "src", &HashSet::new(), page);
     }
 }
