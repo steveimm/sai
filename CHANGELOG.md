@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.4.0](https://github.com/steveimm/sai/compare/v2.3.0...v2.4.0) (2027-01-02)
+
+
+### Features
+
+* download, upload and move files in the editor ([#202](https://github.com/steveimm/sai/issues/202)) ([f3f56e9](https://github.com/steveimm/sai/commit/f3f56e94380dfa158646f178817be52d4e7193c8))
+* select several files in the tree with ctrl and shift ([f3f56e9](https://github.com/steveimm/sai/commit/f3f56e94380dfa158646f178817be52d4e7193c8)), refs [#198](https://github.com/steveimm/sai/issues/198)
+* show PDF files in the editor ([#201](https://github.com/steveimm/sai/issues/201)) ([45735e4](https://github.com/steveimm/sai/commit/45735e4b6e6679439ea00bfe3e23042c980f6c52))
+
+
+### Bug Fixes
+
+* count every response of an answer in the status line and /usage ([a42b5e3](https://github.com/steveimm/sai/commit/a42b5e372cb6c54b27284f9d5c7adf427bdffd84))
+* show the real number of reasoning tokens ([#199](https://github.com/steveimm/sai/issues/199)) ([a42b5e3](https://github.com/steveimm/sai/commit/a42b5e372cb6c54b27284f9d5c7adf427bdffd84))
+* show the tokens of an answer that arrives at once ([#203](https://github.com/steveimm/sai/issues/203)) ([c4ad27f](https://github.com/steveimm/sai/commit/c4ad27f814e4f72c443b518f8afe2371b9a4d598))
+
 ## [2.3.0](https://github.com/steveimm/sai/compare/v2.2.2...v2.3.0) (2027-01-01)
 
 
