@@ -507,6 +507,7 @@ fn parse_usage(usage: &Value) -> Usage {
     Usage {
         input: count(&usage["prompt_tokens"]).unwrap_or(0),
         output: count(&usage["completion_tokens"]).unwrap_or(0),
+        reasoning: count(&usage["completion_tokens_details"]["reasoning_tokens"]),
         cached: count(&details["cached_tokens"])
             .or_else(|| count(&usage["prompt_cache_hit_tokens"]))
             .or_else(|| count(&usage["cached_tokens"]))
@@ -749,6 +750,13 @@ pub async fn read_models(name: &str, provider: &Provider, response: Response) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reasoning_is_counted_only_when_the_server_reports_it() {
+        let count = |details: Value| parse_usage(&json!({ "completion_tokens": 11, "completion_tokens_details": details })).reasoning;
+        assert_eq!(count(json!({ "reasoning_tokens": 7 })), Some(7));
+        assert_eq!([count(Value::Null), count(json!({ "reasoning_tokens": null }))], [None, None]);
+    }
 
     #[test]
     fn a_full_window_is_recognized_with_its_real_size() {

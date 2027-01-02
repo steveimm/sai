@@ -160,6 +160,18 @@ fn failure(error: &Value) -> Attempt {
     }
 }
 
+fn read_usage(usage: &Value) -> Usage {
+    let count = |key: &str| usage[key].as_u64();
+    Usage {
+        input: count("inputTokens").unwrap_or(0),
+        output: count("outputTokens").unwrap_or(0),
+        reasoning: count("reasoningOutputTokens"),
+        cached: count("cachedInputTokens").unwrap_or(0),
+        written: count("cacheWriteInputTokens").unwrap_or(0),
+        cost: 0.0,
+    }
+}
+
 async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl FnMut(Delta)) -> Result<(), Attempt> {
     let (mut process, turn) = timeout(IDLE_TIMEOUT, start(request)).await.context("Codex did not start in time.")??;
     let mut limit = FIRST_TIMEOUT;
@@ -215,15 +227,8 @@ async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl F
             "rawResponse/completed" if params["turnId"] == turn => {
                 complete = true;
                 if params["usage"].is_object() {
-                    let count = |key: &str| params["usage"][key].as_u64().unwrap_or_default();
-                    let usage = Usage {
-                        input: count("inputTokens"),
-                        output: count("outputTokens"),
-                        cached: count("cachedInputTokens"),
-                        written: count("cacheWriteInputTokens"),
-                        cost: 0.0,
-                    };
-                    message.usage = Some(usage);
+                    let usage = read_usage(&params["usage"]);
+                    message.usage = Some(usage.after(message.usage));
                     on(Delta::Usage(usage));
                 }
             }
@@ -290,6 +295,15 @@ mod tests {
             worker: None,
             codex: None,
         }
+    }
+
+    #[test]
+    fn the_reasoning_is_counted_only_when_codex_reports_it() {
+        let first = read_usage(&json!({ "outputTokens": 70, "reasoningOutputTokens": 63 }));
+        let second = read_usage(&json!({ "outputTokens": 7 }));
+        assert_eq!([first.reasoning, second.reasoning], [Some(63), None]);
+        // One turn can have several responses, whose thoughts are joined.
+        assert_eq!((second.after(Some(first)).reasoning, first.after(Some(first)).reasoning), (Some(63), Some(126)));
     }
 
     #[test]

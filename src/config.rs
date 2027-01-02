@@ -659,7 +659,7 @@ mod tests {
         };
         let price = |text: &str| config(text).unwrap().providers["a"].models[0].price;
         // 100 new tokens, 1000 from the cache, 10 written to it.
-        let usage = Usage { input: 1110, output: 50, cached: 1000, written: 10, cost: 0.0 };
+        let usage = Usage { input: 1110, output: 50, reasoning: None, cached: 1000, written: 10, cost: 0.0 };
         let all = price("input = 3, output = 15, cached_input = 0.3, cache_write = 3.75");
         assert_eq!(format!("{:.7}", all.of(&usage)), "0.0013875");
         // What has no price costs nothing.
