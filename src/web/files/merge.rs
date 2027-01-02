@@ -5,20 +5,34 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::time::Duration;
 
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
 
 use crate::text::new_id;
 use crate::web::api::Failure;
 use crate::web::files::{Rename, already_there, at, failed};
 use crate::web::git::trash;
 use crate::web::project::Project;
+use crate::web::work;
 
 /// How many reasons the user gets. The others are like them.
 const MAX_PROBLEMS: usize = 5;
 /// How the name starts that a new file has for the moment in which the old one goes to the trash.
 const ARRIVING: &str = ".sai-move-";
+/// How long the end of the server waits for the file that is being replaced. Its drive can hang.
+const END_TIME: Duration = Duration::from_secs(1);
+
+/// Whether the server has ended. Each file that is being replaced holds it.
+static HAS_ENDED: RwLock<bool> = RwLock::new(false);
+
+/// Lets the files that are being replaced get to their place, and no others begin.
+pub async fn end() {
+    let _ = timeout(END_TIME, work::on_disk(|| *HAS_ENDED.write().unwrap() = true)).await;
+}
 
 /// Files and folders that the page moves into a folder.
 #[derive(Deserialize)]
@@ -52,9 +66,13 @@ struct Step {
 
 impl Step {
     /// The new file is in the folder of the old one before that goes to the trash. So nothing is left that can fail then,
-    /// and when the server ends, at most this one file is between its two places.
+    /// and after a crash, at most this one file is between its two places.
     fn replace(&self, project: &Project) -> Result<(), String> {
         let Rename { from, to } = &self.names;
+        let has_ended = HAS_ENDED.read().unwrap();
+        if *has_ended {
+            return Err(format!("{to} was not replaced, because sai serve has ended."));
+        }
         let beside = self.place.with_file_name(format!("{ARRIVING}{}", new_id()));
         fs::rename(&self.new, &beside).map_err(|error| format!("{to} was not replaced, because {from} cannot be moved: {error}"))?;
         let back = |problem: String| match fs::rename(&beside, &self.new) {

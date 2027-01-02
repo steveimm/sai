@@ -13,7 +13,7 @@ use crate::session;
 use crate::start;
 use crate::text::{display_path, expand_home, home};
 use crate::web::api::{Failure, Nothing};
-use crate::web::files::names;
+use crate::web::files::{merge, names};
 use crate::web::git;
 use crate::web::journal;
 use crate::web::language::{self, Kind, LanguageServer};
@@ -158,7 +158,7 @@ impl Projects {
             running.close();
             running.wait()
         }));
-        tokio::join!(programs, git::end());
+        tokio::join!(programs, git::end(), merge::end());
     }
 
     fn is_known(&self, folder: &Path) -> bool {

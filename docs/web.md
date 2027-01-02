@@ -216,6 +216,8 @@ They copy files between this folder and the computer with the browser.
   **Replace** moves the old ones to the trash of the computer with `sai serve`.
 - A file with unsaved text in this page is not replaced.
   Save or close it first.
+- When the computer is turned off while files are replaced, one of them can be left with a name that starts with `.sai-move-`.
+  It is the new one, and the old one is in the trash.
 
 ### Files outside of the folder
 
