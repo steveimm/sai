@@ -211,6 +211,7 @@ They copy files between this folder and the computer with the browser.
 
 - A folder that you move or upload onto one with the same name is merged with it.
   Files that only the old folder has stay.
+  This counts for `.git` too, so do not merge two repositories in this way.
 - The page lists the files that are there already and asks once for all.
   **Replace** moves the old ones to the trash of the computer with `sai serve`.
 - A file with unsaved text in this page is not replaced.

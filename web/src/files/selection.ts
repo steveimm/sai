@@ -1,6 +1,6 @@
 import { type Accessor, createMemo, createSignal } from "solid-js"
 import { holdsMod } from "../page/keys.ts"
-import { folderOf, isWithin } from "../paths.ts"
+import { folderOf, isWithin, parentsOf } from "../paths.ts"
 import type { Row } from "./tree.ts"
 
 /** The paths from one row to another one, in both directions. */
@@ -10,7 +10,10 @@ export function between(paths: string[], one: string, other: string): string[] {
 }
 
 /** Without those that are in another one of them. */
-export const outermost = (paths: string[]) => paths.filter((path) => !paths.some((other) => other !== path && isWithin(path, other)))
+export function outermost(paths: string[]): string[] {
+    const all = new Set(paths)
+    return paths.filter((path) => !parentsOf(path).some((folder) => all.has(folder)))
+}
 
 /** Which of these go into a folder. None when one of them would go into itself. */
 export const movedInto = (paths: string[], folder: string) =>
@@ -43,19 +46,23 @@ export function createSelection(rows: Accessor<Row[]>, current: Accessor<Row | u
             before = current()?.path
             isRange = event.shiftKey
         },
+        /** After a press that became a drag, no click comes. */
+        pressKey() {
+            isRange = false
+        },
         focus(path: string) {
             if (!isRange) anchor = path
         },
         /** Returns whether the click has only changed the selection. */
         click(event: MouseEvent, { path }: Row): boolean {
             const now = selected().length > 0 || !before ? selected() : [before]
-            const isAdding = holdsMod(event)
+            // The keyboard makes a click without a count, which opens the row.
+            const isMouse = event.detail > 0
+            const [isAdding, isRange] = [isMouse && holdsMod(event), isMouse && event.shiftKey]
             if (isRange) select(between(shown(), anchor ?? before ?? path, path))
             else if (isAdding) select(now.includes(path) ? now.filter((other) => other !== path) : [...now, path])
             else select([])
-            const isDone = isRange || isAdding
-            isRange = false
-            return isDone
+            return isRange || isAdding
         },
         /** What an action at this row is about. `path` is the one below the pointer, which can share its row. */
         actingOn: (row: Row, path = row.path) => (selected().length > 1 && selected().includes(row.path) ? outermost(selected()) : [path]),

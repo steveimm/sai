@@ -14,8 +14,8 @@ function treeOf(paths: string[]) {
     const [current, setCurrent] = createSignal<string>()
     const rowAt = (path: string | undefined) => rows().find((row) => row.path === path)
     const selection = createRoot(() => createSelection(rows, () => rowAt(current())))
-    const click = (path: string, held: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
-        const event = { ctrlKey: false, shiftKey: false, metaKey: false, ...held }
+    const click = (path: string, held: { ctrlKey?: boolean; shiftKey?: boolean; detail?: number } = {}) => {
+        const event = { ctrlKey: false, shiftKey: false, metaKey: false, detail: 1, ...held }
         selection.hold(event as PointerEvent)
         setCurrent(path)
         selection.focus(path)
@@ -48,6 +48,18 @@ test("shift selects the range from the last row without it, in both directions",
     click("d", ctrl)
     click("c", shift)
     assert.deepEqual(selected(), ["c", "d"])
+})
+
+test("enter opens a row also after a drag with shift, which has no click", () => {
+    const { click, hold, focus, pressKey, selected } = treeOf(["a", "b", "c"])
+    click("a")
+    hold({ shiftKey: true } as PointerEvent)
+    pressKey()
+    focus("b")
+    assert.equal(click("b", { detail: 0 }), false)
+    assert.deepEqual(selected(), [])
+    click("c", shift)
+    assert.deepEqual(selected(), ["b", "c"])
 })
 
 test("an action is about all selected rows only when it starts at one of them", () => {

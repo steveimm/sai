@@ -806,8 +806,11 @@ web/src/terminal/      sai and the shells
 
 - An upload and a move both make a `Plan` first, and nothing changes before the user has allowed all that it replaces.
   A file that appears after the question stays, because nobody was asked about it.
-- The old files go to the trash before the new ones come.
-  So everything that can fail has to be found in `Plan::add`, such as a new file that is gone, the same file under two names, or another drive.
+- A file is replaced in three steps, see `Step::replace`: the new one gets a name `.sai-move-…` beside the old one,
+  the old one goes to the trash, and the new one takes its place.
+  A move can fail for many reasons that no plan foresees, such as a read-only folder, and all of them show in the first step.
+  It is one file after the other, or the end of the server would leave many of them without an old and a new one.
+- A move can have thousands of rows, so nothing in it may search all rows, or change the open folders, for each path.
 - Folders are merged, and a link to a folder counts as a file, so nothing is written to where it leads.
   A file never replaces a folder, because all that is in it would go too.
 - A save that arrives after a move would create the file at its old path again, and the moved one would have the old text.

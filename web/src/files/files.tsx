@@ -81,6 +81,11 @@ export default function FilesView() {
     })
     const selection = createSelection(rows, current)
     const indexOf = (path: string) => rows().findIndex((row) => isIn(row, path))
+    /** The rows of many paths, without a search through all rows for each of them. */
+    const rowsAt = (paths: string[]) => {
+        const wanted = new Set(paths)
+        return rows().filter((row) => !row.isNamed && partsOf(row).some((path) => wanted.has(path)))
+    }
     let show!: ShowRow
     /** Whether the user has gone to no other row and to no other part of the page while he had to wait. */
     const isWaiting = () => mayTakeFocus(".files") && !document.activeElement?.closest("[data-index]")
@@ -131,7 +136,7 @@ export default function FilesView() {
     )
     /** Reads folders again, and the lists with their rows, because what is in a folder decides whether it shares its row. */
     const refresh = (folders: string[]) => {
-        const lists = folders.flatMap((folder) => [folder, rows()[indexOf(folder)]?.folder ?? folder])
+        const lists = [...new Set(folders)].flatMap((folder) => [folder, rows()[indexOf(folder)]?.folder ?? folder])
         return load([...new Set(lists)])
     }
     const sharing = createMemo(() => rows().flatMap((row) => partsOf(row).slice(0, -1)), undefined, { equals: isSameList })
@@ -208,10 +213,15 @@ export default function FilesView() {
         show(row && rows().indexOf(row), true)
     }
 
-    /** An open folder stays open under its new path. */
-    const followFolder = (from: string, to: string) => {
-        const folders = open().map((folder) => (isWithin(folder, from) ? to + folder.slice(from.length) : folder))
-        setOpen([...new Set(folders)])
+    /** An open folder stays open under its new path, also when it is in one that has got another path. */
+    const followFolders = (moved: ReadonlyMap<string, string>) => {
+        const follow = (folder: string) => {
+            const from = [folder, ...parentsOf(folder)].find((path) => moved.has(path))
+            return from === undefined ? folder : moved.get(from) + folder.slice(from.length)
+        }
+        const folders = new Set(open().map(follow))
+        // Each change of it makes all rows again.
+        if (open().some((folder) => !folders.has(folder))) setOpen([...folders])
     }
     const rename = async (from: string, to: string) => {
         const isDone = await attempt(async () => {
@@ -219,14 +229,14 @@ export default function FilesView() {
             await renameFile(from, to)
             return true
         })
-        if (isDone) followFolder(from, to)
+        if (isDone) followFolders(new Map([[from, to]]))
         return isDone
     }
     /** Shows what has arrived in a folder, and selects it when it is more than one. */
     const reveal = async (folder: string, names: string[], takesFocus: () => boolean) => {
         openFolder(folder)
         await refresh([folder])
-        const found = names.map((name) => rows()[indexOf(join(folder, name))]).filter(Boolean)
+        const found = rowsAt(names.map((name) => join(folder, name)))
         if (found.length === 0) return
         selection.select(found.length > 1 ? found.map((row) => row.path) : [])
         show(rows().indexOf(found[0]), takesFocus())
@@ -243,7 +253,7 @@ export default function FilesView() {
             }
         })
         if (!done) return
-        for (const path of from) followFolder(path, join(to, nameIn(path)))
+        followFolders(new Map(from.map((path) => [path, join(to, nameIn(path))])))
         await refresh(from.map(folderOf))
         if (done.problem) setProblem(done.problem)
         await reveal(to, from.map(nameIn), isWaiting)
@@ -273,7 +283,7 @@ export default function FilesView() {
     }
     const remove = async (paths: string[]) => {
         setDeleting(undefined)
-        const index = Math.min(...paths.map(indexOf))
+        const index = rows().indexOf(rowsAt(paths)[0])
         const gone: string[] = []
         for (const path of paths) {
             if (!(await act("delete", { path }))) break
@@ -333,6 +343,10 @@ export default function FilesView() {
             },
         })
     }
+    const mention = (paths: string[]) => {
+        const folders = new Set(rows().flatMap((row) => (row.isFolder ? partsOf(row) : [])))
+        addToSai(paths.map((path) => (folders.has(path) ? `${path}/` : path)))
+    }
     const showMenu = (event: MouseEvent) => {
         if (event.target instanceof HTMLInputElement) return
         event.preventDefault()
@@ -355,10 +369,9 @@ export default function FilesView() {
         }
         if (row && isOne) items.push({ name: "Rename", shortcut: "f2", run: () => startRenaming(path, row.isFolder) })
         if (row) {
-            const names = paths.map((path) => ((rowAt(path) ?? row).isFolder ? `${path}/` : path))
             items.push(
                 { name: "Delete", shortcut: deleteKey, run: () => setDeleting(paths) },
-                { name: "Add to sai", run: () => addToSai(names) },
+                { name: "Add to sai", run: () => mention(paths) },
             )
         }
         if (isOne) {
@@ -396,6 +409,7 @@ export default function FilesView() {
 
     const press = (event: KeyboardEvent) => {
         setSought(undefined)
+        selection.pressKey()
         if (event.key === "Escape") selection.select([])
         const others = (row: Row) => ({
             F2: () => startRenaming(row.path, row.isFolder),
