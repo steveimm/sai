@@ -1,0 +1,24 @@
+.uploading {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--list-row);
+    padding: 0 12px;
+    border-top: 1px solid var(--line);
+    color: var(--dim);
+}
+
+.uploading .one-line {
+    flex: 1;
+}
+
+/* Where a drop goes: a folder with all that is shown of it, or the whole project. */
+.row:has(.name.target),
+.files.target {
+    background: var(--selected);
+}
+
+.part.target {
+    text-decoration: underline;
+}

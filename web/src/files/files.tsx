@@ -1,7 +1,7 @@
 import CopyMinus from "lucide-solid/icons/copy-minus"
 import FilePlus from "lucide-solid/icons/file-plus"
 import FolderPlus from "lucide-solid/icons/folder-plus"
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { unsaved } from "../editor/unsaved.ts"
 import { hold } from "../page/drag.ts"
 import { isFocusLost, mayTakeFocus } from "../page/focus.ts"
@@ -22,10 +22,13 @@ import { addToSai } from "../terminal/sai.tsx"
 import type { Entry } from "../types/Entry.ts"
 import type { Location } from "../types/Location.ts"
 import type { NewEntry } from "../types/NewEntry.ts"
+import type { Ready } from "../types/Ready.ts"
 import type { Rename } from "../types/Rename.ts"
 import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf } from "./tree.ts"
 import { pressIn, rowOf } from "./tree-keys.ts"
 import { FileRow, TreeField } from "./tree-row.tsx"
+
+const Uploads = lazy(() => import("./upload.tsx"))
 
 const isSameList = (one: string[], other: string[]) => one.length === other.length && one.every((path, index) => path === other[index])
 
@@ -61,6 +64,9 @@ export default function FilesView() {
     const [naming, setNaming] = createSignal<Naming>()
     const [deleting, setDeleting] = createSignal<string>()
     const { attempt, problem, setProblem } = createAttempt()
+    const [warning, setWarning] = createSignal<string>()
+    /** The folder that gets what the user is about to drop. */
+    const [target, setTarget] = createSignal<string>()
 
     const rows = createMemo(() => rowsOf(entries(), open(), naming()))
     /** The path of the row that had the focus last, until another file is opened. */
@@ -82,6 +88,7 @@ export default function FilesView() {
         const closed = paths.filter((path) => !open().includes(path))
         if (closed.length > 0) setOpen([...open(), ...closed])
     }
+    const openFolder = (path: string) => openFolders(path ? [...parentsOf(path), path] : [])
     const closeFolders = (paths: string[]) => setOpen(open().filter((path) => !paths.includes(path)))
     let asked = 0
     /** Which request the list of a folder is from. */
@@ -183,7 +190,7 @@ export default function FilesView() {
     const startNaming = (next: Naming) => {
         setProblem(undefined)
         // In a closed row that is shared, it would have no row when this one splits.
-        if (next.folder) openFolders([...parentsOf(next.folder), next.folder])
+        openFolder(next.folder)
         setNaming(next)
         show(
             rows().findIndex((row) => row.isNamed),
@@ -246,13 +253,35 @@ export default function FilesView() {
         if (isFocusLost()) show(undefined, true)
     }
 
+    let chooseFiles = (_: string) => {}
+    const showUploaded = async (folder: string, [name]: string[], isWaiting: boolean) => {
+        openFolder(folder)
+        await refresh([folder])
+        const index = indexOf(join(folder, name))
+        if (index >= 0) show(index, isWaiting && mayTakeFocus(".files"))
+    }
+    const download = async (path: string) => {
+        setWarning(undefined)
+        const ready = await attempt(() => request<Ready>("POST", "/api/files/download", { path } satisfies Location))
+        if (!ready) return
+        if (ready.leftOut) setWarning(`Not in the download, because it cannot be read: ${ready.leftOut}`)
+        const link = document.createElement("a")
+        link.href = ready.address
+        // Without it, the browser asks about unsaved text, and an error would take the place of the page.
+        link.download = ""
+        link.click()
+    }
+
+    /** What is at an element of the tree, and the folder for what is new there. In a row with several folders, it is the one below it. */
+    const placeAt = (target: Element) => {
+        const row = rowOf({ target }, rows())
+        const path = target.closest<HTMLElement>("[data-path]")?.dataset.path ?? row?.path ?? ""
+        return { row, path, folder: row?.isNamed ? row.folder : row?.isFolder ? path : folderOf(path) }
+    }
     const showMenu = (event: MouseEvent) => {
         if (event.target instanceof HTMLInputElement) return
         event.preventDefault()
-        const row = rowOf(event, rows())
-        // In a row with several folders, it is about the one below the pointer.
-        const path = (event.target as Element).closest<HTMLElement>("[data-path]")?.dataset.path ?? row?.path ?? ""
-        const folder = row?.isFolder ? path : folderOf(path)
+        const { row, path, folder } = placeAt(event.target as Element)
         if (row && (event.target as Element).closest(".sticky")) {
             // The list stays where it is, and no key acts on a row that is not marked.
             show(undefined, true)
@@ -267,9 +296,10 @@ export default function FilesView() {
                 { name: "Rename", shortcut: "f2", run: () => rename(path, row.isFolder) },
                 { name: "Delete", shortcut: deleteKey, run: () => setDeleting(path) },
                 { name: "Add to sai", run: () => addToSai(row.isFolder ? `${path}/` : path) },
-                ...copyItems(path, attempt),
             )
         }
+        items.push({ name: "Upload files", run: () => chooseFiles(folder) }, { name: "Download", run: () => download(path) })
+        if (row) items.push(...copyItems(path, attempt))
         openMenu({ x: event.clientX, y: event.clientY }, items)
     }
     /** The buttons above the tree and the folders at its top take no focus, so they end a field themselves. Its name counts. */
@@ -312,6 +342,7 @@ export default function FilesView() {
         // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
         <div
             class="files"
+            classList={{ target: target() === "" }}
             ref={view}
             onKeyDown={press}
             onFocusIn={choose}
@@ -339,6 +370,7 @@ export default function FilesView() {
                                 isPressed={row().path === selectedTab()?.path}
                                 isChosen={row() === current()}
                                 isDim={row().isIgnored}
+                                target={target()}
                                 onClick={(event) => click(event, row())}
                                 onDblClick={() => !row().isFolder && openFile(row().path)}
                                 // The row can have another file before the drag ends.
@@ -354,6 +386,16 @@ export default function FilesView() {
                     </Show>
                 )}
             </Rows>
+            <Uploads
+                view={view}
+                folderAt={(element) => placeAt(element).folder}
+                setTarget={setTarget}
+                openFolder={openFolder}
+                attempt={attempt}
+                done={showUploaded}
+                onReady={(choose) => (chooseFiles = choose)}
+            />
+            <Problem text={warning()} isWarning close={() => setWarning(undefined)} />
             <Problem text={problem()} close={() => setProblem(undefined)} />
             <Show when={deleting()}>
                 {(path) => (

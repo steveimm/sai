@@ -6,7 +6,7 @@ import { marks } from "../git/changed.ts"
 import { Letter } from "../git/letter.tsx"
 import { markOf } from "../git/marks.ts"
 import { FileIcon } from "../parts/file-icon.tsx"
-import { nameIn } from "../paths.ts"
+import { isWithin, nameIn } from "../paths.ts"
 import { partsOf, type TreeItem } from "./tree.ts"
 
 interface Props {
@@ -16,6 +16,8 @@ interface Props {
     /** Whether actions beside the tree are about it. */
     isChosen?: boolean
     isDim?: boolean
+    /** The folder that gets what the user drops, when that is this row or around it. */
+    target?: string
     /** The name of a color in style.css, when something in it has changed. */
     color?: string
     /** Whether it is the one at the top of the list, which the keyboard does not need. */
@@ -36,7 +38,11 @@ export function TreeRow(props: Props) {
             <button
                 type="button"
                 class="name"
-                classList={{ dim: props.isDim, chosen: props.isChosen }}
+                classList={{
+                    dim: props.isDim,
+                    chosen: props.isChosen,
+                    target: props.target !== undefined && isWithin(props.item.path, props.target),
+                }}
                 style={{ color: props.color && `var(--${props.color})` }}
                 tabIndex={props.isCopy ? -1 : undefined}
                 title={props.title}
@@ -57,7 +63,7 @@ export function TreeRow(props: Props) {
                                 <Show when={index() > 0}>
                                     <span class="folder">/</span>
                                 </Show>
-                                <span class="part" data-path={path}>
+                                <span class="part" classList={{ target: path === props.target }} data-path={path}>
                                     {nameIn(path)}
                                 </span>
                             </>
