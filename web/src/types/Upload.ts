@@ -6,6 +6,6 @@ import type { Item } from "./Item.ts";
  */
 export type Upload = { folder: string, 
 /**
- * The names in the folder that the user wants to replace.
+ * The files that the user wants to replace.
  */
 replaced: Array<string>, items: Array<Item>, };

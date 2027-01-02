@@ -6,6 +6,6 @@ export type Ready = {
  */
 address: string, 
 /**
- * Names what is missing in the zip file, because it cannot be read.
+ * Names what is missing in the zip file, because it cannot be read, or because its name is not UTF-8.
  */
 leftOut: string | null, };

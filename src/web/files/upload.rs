@@ -1,9 +1,8 @@
 //! Takes files and folders from the computer with the browser. All of an upload is one request, so nothing is left of one that breaks off.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +16,8 @@ use tokio::time::timeout;
 
 use crate::files::{TemporaryFolder, close};
 use crate::web::api::{self, Failure, MAX_BODY, Reply};
-use crate::web::files::{already_there, failed, to_trash};
+use crate::web::files::merge::Plan;
+use crate::web::files::{at, failed};
 use crate::web::project::Project;
 use crate::web::work;
 
@@ -33,12 +33,12 @@ struct Announced {
     size: usize,
 }
 
-/// Names that the page is about to upload into a folder.
+/// What the page is about to upload into a folder.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Arriving {
     folder: String,
-    names: Vec<String>,
+    items: Vec<Item>,
 }
 
 /// It comes in front of the bytes of all its files, which have the same order.
@@ -46,8 +46,8 @@ pub struct Arriving {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Upload {
     folder: String,
-    /// The names in the folder that the user wants to replace.
-    replaced: Vec<String>,
+    /// The files that the user wants to replace.
+    replaced: HashSet<String>,
     items: Vec<Item>,
 }
 
@@ -68,22 +68,40 @@ fn check(path: &str) -> Result<(), Failure> {
     Err(Failure::new(StatusCode::BAD_REQUEST, format!("{path:?} cannot be the name of an uploaded file.")))
 }
 
-fn at(folder: &str, path: &str) -> String {
-    if folder.is_empty() { path.into() } else { format!("{folder}/{path}") }
-}
-
 fn make_waiting(place: &Path, folder: &str) -> Result<TemporaryFolder, Failure> {
     let name = if folder.is_empty() { "this folder" } else { folder };
     TemporaryFolder::with_prefix(place, UNFINISHED).map_err(|error| failed("write to", name, &error))
 }
 
-/// Which of these names exist already, so that the page can ask the user.
+/// Which files an upload would replace, so that the page can ask the user. They are found in the same way as in a `Plan`.
 /// A folder that takes no files is refused here, because the next answer comes only after all of them were sent.
-pub fn existing(project: &Project, Arriving { folder, names }: Arriving) -> Result<Vec<String>, Failure> {
+pub fn existing(project: &Project, Arriving { folder, items }: Arriving) -> Result<Vec<String>, Failure> {
     let place = project.resolve(&folder)?;
-    names.iter().try_for_each(|name| check(name))?;
+    items.iter().try_for_each(|item| check(&item.path))?;
     make_waiting(&place, &folder)?;
-    Ok(names.into_iter().filter(|name| place.join(name).symlink_metadata().is_ok()).collect())
+
+    let (mut known, mut found) = (HashMap::new(), BTreeSet::new());
+    for Item { path, size } in &items {
+        let ends = path.match_indices('/').map(|(end, _)| end).chain([path.len()]);
+        for part in ends.map(|end| &path[..end]) {
+            let is_folder = *known.entry(part).or_insert_with(|| place.join(part).symlink_metadata().ok().map(|old| old.is_dir()));
+            match is_folder {
+                // Nothing is below it either.
+                None => break,
+                Some(true) if part == path && size.is_some() => {
+                    let error = format!("{} is a folder, and a file cannot replace it.", at(&folder, path));
+                    return Err(Failure::new(StatusCode::CONFLICT, error));
+                }
+                Some(true) => {}
+                // A link is not followed.
+                Some(false) => {
+                    found.insert(at(&folder, part));
+                    break;
+                }
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
 }
 
 /// The bytes of a request, for a thread that may block.
@@ -145,15 +163,16 @@ fn receive(project: &Project, size: usize, body: &mut impl Read) -> Result<(), F
     let _lock = project.lock_files();
     // A link that leads elsewhere can have taken the place of the folder in the meantime.
     let place = project.resolve(&folder).ok().filter(|now| *now == place).ok_or_else(|| gone(&folder))?;
-    let mut problems = Vec::new();
+    let mut plan = Plan::default();
     for name in names {
         let path = at(&folder, name);
-        match put(project, &files.join(name), &place.join(name), &path, replaced.iter().any(|replaced| replaced == name)) {
-            Ok(()) => project.languages.written.add(&path),
-            Err(problem) => problems.push(problem.error),
-        }
+        plan.add(&files.join(name), &place.join(name), &path, &path);
     }
-    if problems.is_empty() { Ok(()) } else { Err(Failure::new(StatusCode::CONFLICT, problems.join("\n"))) }
+    plan.keep_modes();
+    match plan.run(project, &replaced).1 {
+        None => Ok(()),
+        Some(problem) => Err(Failure::new(StatusCode::CONFLICT, problem)),
+    }
 }
 
 fn receive_item(place: &Path, size: Option<u64>, body: &mut impl Read) -> io::Result<()> {
@@ -166,36 +185,19 @@ fn receive_item(place: &Path, size: Option<u64>, body: &mut impl Read) -> io::Re
     close(file)
 }
 
-fn gone(path: &str) -> Failure {
-    let name = if path.is_empty() { "Nothing" } else { path };
-    let error = format!("{name} was not uploaded, because the folder of the upload was moved or deleted in the meantime.");
-    Failure::new(StatusCode::CONFLICT, error)
-}
-
-/// Moves a complete file or folder to its place. What it replaces goes to the trash, because the user has not seen what is in it.
-fn put(project: &Project, new: &Path, place: &Path, path: &str, can_replace: bool) -> Result<(), Failure> {
-    // The agent can delete ignored files at any time, and nothing may go to the trash for a file that is gone.
-    new.symlink_metadata().map_err(|_| gone(path))?;
-    if let Ok(old) = place.symlink_metadata() {
-        if !can_replace {
-            return Err(already_there(path));
-        }
-        // The browser does not know whether a file is a program.
-        if old.is_file() && new.is_file() {
-            let _ = fs::set_permissions(new, fs::Permissions::from_mode(old.permissions().mode() & 0o777));
-        }
-        to_trash(project, place, path)?;
-    }
-    fs::rename(new, place).map_err(|error| failed("upload", path, &error))
+fn gone(folder: &str) -> Failure {
+    let name = if folder.is_empty() { "the folder" } else { folder };
+    Failure::new(StatusCode::CONFLICT, format!("Nothing was uploaded, because {name} was moved or replaced in the meantime."))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use serde_json::json;
 
     use super::*;
+    use crate::web::files::merge::tests::tree;
     use crate::web::files::tests::project;
 
     /// Uploads files with their text, and folders without one.
@@ -204,6 +206,12 @@ mod tests {
         let head = json!({ "folder": folder, "replaced": replaced, "items": list }).to_string();
         let texts: String = items.iter().filter_map(|(_, text)| *text).collect();
         receive(project, head.len(), &mut (head + &texts).as_bytes()).map_err(|failure| (failure.status.as_u16(), failure.error))
+    }
+
+    /// Asks what files, or folders with `false`, would replace.
+    fn asks(project: &Project, folder: &str, items: &[(&str, bool)]) -> Result<Vec<String>, (u16, String)> {
+        let items = items.iter().map(|(path, is_file)| Item { path: path.to_string(), size: is_file.then_some(1) }).collect();
+        existing(project, Arriving { folder: folder.into(), items }).map_err(|failure| (failure.status.as_u16(), failure.error))
     }
 
     fn names(folder: &Path) -> Vec<String> {
@@ -244,14 +252,14 @@ mod tests {
         let absolute = root.path().join("other/b");
         for path in ["../b", "..", ".", "", "a/../../b", "/b", "b/", "a//b", "./b", "b\0", absolute.to_str().unwrap()] {
             assert_eq!(send(&project, "src", &[path], &[(path, Some("b"))]).unwrap_err().0, 400, "{path:?}");
-            let arriving = Arriving { folder: "src".into(), names: vec![path.into()] };
-            assert_eq!(existing(&project, arriving).unwrap_err().status, StatusCode::BAD_REQUEST, "{path:?}");
+            assert_eq!(asks(&project, "src", &[(path, true)]).unwrap_err().0, 400, "{path:?}");
         }
         for folder in ["..", "../other", "out", "/", "src/../../other"] {
             assert_eq!(send(&project, folder, &[], &[("b", Some("b"))]).unwrap_err().0, 403, "{folder}");
         }
         // The name of a link is taken, and nothing is written to where it leads.
-        for path in ["out", "broken", "out/b"] {
+        for (path, name) in [("out", "out"), ("broken", "broken"), ("out/b", "out")] {
+            assert_eq!(asks(&project, "", &[(path, true)]).unwrap(), [name]);
             assert_eq!(send(&project, "", &[], &[(path, Some("b"))]).unwrap_err().0, 409, "{path}");
         }
         assert_eq!(send(&project, "src/a", &[], &[("b", Some("b"))]).unwrap_err().0, 500);
@@ -262,27 +270,30 @@ mod tests {
     }
 
     #[test]
-    fn only_what_the_user_has_chosen_is_replaced_and_goes_to_the_trash() {
-        let (root, project) = project(&[("run.sh", "old"), ("b", "old"), ("src/a", "old"), ("src/mine", "mine")]);
+    fn a_folder_is_merged_and_only_files_in_both_are_replaced() {
+        let old = [("run.sh", "old"), ("b", "old"), ("src/a", "old"), ("src/mine", "old"), ("src/sub/c", "old"), ("src/sub/mine", "old")];
+        let (root, project) = project(&old);
         fs::write(root.path().join("other/kept"), "kept").unwrap();
         symlink("../other/kept", project.folder().join("link")).unwrap();
         fs::set_permissions(project.folder().join("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
-        let arriving = Arriving { folder: String::new(), names: ["run.sh", "new", "src", "link"].map(String::from).into() };
-        assert_eq!(existing(&project, arriving).unwrap(), ["run.sh", "src", "link"]);
+        let paths = ["b", "link", "new", "run.sh", "src/a", "src/sub/c", "src/sub/d", "src/other/e"];
+        let list = paths.map(|path| (path, true)).into_iter().chain([("src", false), ("src/sub", false)]).collect::<Vec<_>>();
+        assert_eq!(asks(&project, "", &list).unwrap(), ["b", "link", "run.sh", "src/a", "src/sub/c"]);
+        assert_eq!(asks(&project, "src", &[("c", true), ("sub/c", true)]).unwrap(), ["src/sub/c"]);
+        assert_eq!(asks(&project, "", &[("src", true)]).unwrap_err(), (409, "src is a folder, and a file cannot replace it.".into()));
 
-        let items = [("b", Some("new")), ("link", Some("new")), ("new", Some("new")), ("run.sh", Some("new")), ("src/a", Some("new"))];
-        // The name of b has appeared after the question.
-        let error = send(&project, "", &["run.sh", "src", "link"], &items).unwrap_err();
+        // The user was not asked about b, because it has appeared after that.
+        let error = send(&project, "", &["link", "run.sh", "src/a", "src/sub/c"], &paths.map(|path| (path, Some("new")))).unwrap_err();
         assert_eq!(error, (409, "b already exists.".into()));
+        let now = ["a: new", "mine: old", "other/e: new", "sub/c: new", "sub/d: new", "sub/mine: old"];
+        assert_eq!(tree(&project.folder().join("src")), now);
         let read = |path: &str| fs::read_to_string(project.folder().join(path)).unwrap();
-        assert_eq!(["b", "link", "new", "run.sh", "src/a"].map(read), ["old", "new", "new", "new", "new"]);
-        assert_eq!(names(&project.folder().join("src")), ["a"]);
+        assert_eq!(["b", "link", "new", "run.sh"].map(read), ["old", "new", "new", "new"]);
         assert_eq!(project.folder().join("run.sh").metadata().unwrap().permissions().mode() & 0o777, 0o750);
-
-        let trash = root.path().join("trash/files");
-        assert_eq!(names(&trash), ["link", "run.sh", "src"]);
-        assert_eq!(fs::read_to_string(trash.join("src/mine")).unwrap(), "mine");
+        assert_eq!(names(&root.path().join("trash/files")), ["a", "c", "link", "run.sh"]);
         assert_eq!(fs::read_to_string(root.path().join("other/kept")).unwrap(), "kept");
+
+        assert_eq!(send(&project, "", &["src"], &[("src", Some("file"))]).unwrap_err().1, "src is a folder, and a file cannot replace it.");
     }
 
     /// Does something as soon as the files are sent, which is before they are moved to their place.
@@ -303,10 +314,10 @@ mod tests {
         let run = |change: &dyn Fn(&Path)| {
             let (root, project) = project(&[("src/a", "old")]);
             fs::write(root.path().join("other/a"), "outside").unwrap();
-            let head = json!({ "folder": "src", "replaced": ["a"], "items": [{ "path": "a", "size": 3 }] }).to_string();
+            let head = json!({ "folder": "src", "replaced": ["src/a"], "items": [{ "path": "a", "size": 3 }] }).to_string();
             let body = format!("{head}new");
             let result = receive(&project, head.len(), &mut Before(body.as_bytes(), || change(root.path())));
-            assert!(result.unwrap_err().error.ends_with("because the folder of the upload was moved or deleted in the meantime."));
+            assert!(result.unwrap_err().error.ends_with(" in the meantime."));
             assert!(!root.path().join("trash").exists());
             assert_eq!(fs::read_to_string(root.path().join("other/a")).unwrap(), "outside");
             root
@@ -343,9 +354,9 @@ mod tests {
         fs::set_permissions(&src, fs::Permissions::from_mode(0o555)).unwrap();
         // The superuser may write everywhere.
         let is_closed = File::create(src.join("probe")).is_err();
-        let result = existing(&project, Arriving { folder: "src".into(), names: vec!["b".into()] });
+        let result = asks(&project, "src", &[("b", true)]);
         fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!is_closed || result.unwrap_err().error.starts_with("Cannot write to src: "));
+        assert!(!is_closed || result.unwrap_err().1.starts_with("Cannot write to src: "));
     }
 
     #[test]

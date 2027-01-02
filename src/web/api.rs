@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::text::escape;
 use crate::web::agents::{self, Agents};
-use crate::web::files::{self, download, names, search, upload};
+use crate::web::files::{self, download, merge, names, search, upload};
 use crate::web::git::{blame, branches, changes, commits, hidden, remote};
 use crate::web::language::{environment, programs};
 use crate::web::project::Project;
@@ -70,6 +70,7 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::GET, "/api/bytes") => files::bytes(project, read(request).await?).await,
         (&Method::GET, "/api/files") => run(project, request, files::list).await,
         (&Method::POST, "/api/files/create") => run(project, request, files::create).await,
+        (&Method::POST, "/api/files/move") => run(project, request, merge::move_all).await,
         (&Method::POST, "/api/files/rename") => run(project, request, files::rename).await,
         (&Method::POST, "/api/files/delete") => run(project, request, files::delete).await,
         (&Method::POST, "/api/files/save") => run(project, request, files::save_all).await,

@@ -1,4 +1,5 @@
 pub mod download;
+pub mod merge;
 pub mod names;
 mod patterns;
 pub mod search;
@@ -24,7 +25,6 @@ use crate::find::walker;
 use crate::text::{NO_HASH, clip};
 use crate::tools::read::HEAD_BYTES;
 use crate::web::api::{self, Failure, Reply};
-use crate::web::git::trash;
 use crate::web::project::Project;
 use crate::web::work;
 
@@ -124,7 +124,7 @@ pub struct NewEntry {
     is_folder: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Rename {
     from: String,
@@ -411,15 +411,13 @@ pub fn save_all(project: &Project, Together { files }: Together) -> Result<(), F
     Ok(())
 }
 
-fn already_there(path: &str) -> Failure {
-    Failure::new(StatusCode::CONFLICT, format!("{path} already exists."))
+/// The path of something in a folder, which is empty for the project.
+fn at(folder: &str, path: &str) -> String {
+    if folder.is_empty() { path.into() } else { format!("{folder}/{path}") }
 }
 
-/// Takes away what the user wants to replace, in a way that he can undo.
-fn to_trash(project: &Project, place: &Path, path: &str) -> Result<(), Failure> {
-    let Some((_, reason)) = trash::send(project.folder(), vec![place.into()]).pop() else { return Ok(()) };
-    let error = format!("{path} was not replaced, because it cannot go to the trash: {reason}");
-    Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, error))
+fn already_there(path: &str) -> Failure {
+    Failure::new(StatusCode::CONFLICT, format!("{path} already exists."))
 }
 
 /// Creates the folders above it too.

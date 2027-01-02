@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::{self, DirEntry, File, Metadata};
+use std::fs::{self, File, Metadata};
 use std::io::{self, BufWriter, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Datelike, Local, Timelike};
 use hyper::StatusCode;
 use hyper::body::Bytes;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -22,7 +22,7 @@ use zip::write::SimpleFileOptions;
 use crate::files::regular_file;
 use crate::text::{first_names, secret};
 use crate::web::api::{self, Failure, Reply};
-use crate::web::files::{CHUNK, Location, failed, send_parts};
+use crate::web::files::{CHUNK, failed, send_parts};
 use crate::web::project::Project;
 use crate::web::work;
 
@@ -36,18 +36,18 @@ const MAX_ZIP32: u64 = 4_000_000_000;
 pub struct Downloads(Mutex<HashMap<String, Ticket>>);
 
 struct Ticket {
-    path: String,
+    paths: Vec<String>,
     /// What the page knows to be missing.
     left_out: HashSet<String>,
     made: Instant,
 }
 
 impl Downloads {
-    fn add(&self, path: String, left_out: HashSet<String>) -> io::Result<String> {
+    fn add(&self, paths: Vec<String>, left_out: HashSet<String>) -> io::Result<String> {
         let name = secret()?;
         let mut tickets = self.0.lock().unwrap();
         tickets.retain(|_, ticket| ticket.made.elapsed() < MAX_AGE);
-        tickets.insert(name.clone(), Ticket { path, left_out, made: Instant::now() });
+        tickets.insert(name.clone(), Ticket { paths, left_out, made: Instant::now() });
         Ok(name)
     }
 
@@ -55,6 +55,13 @@ impl Downloads {
         let ticket = self.0.lock().unwrap().remove(name)?;
         (ticket.made.elapsed() < MAX_AGE).then_some(ticket)
     }
+}
+
+/// What the page wants to download. Several files and folders arrive in one zip file.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Download {
+    paths: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -72,13 +79,46 @@ fn name_of(project: &Project, path: &str) -> String {
     name.and_then(OsStr::to_str).unwrap_or("files").into()
 }
 
+/// What a download sends.
+enum Content {
+    File(File, Metadata),
+    /// The places of files and folders with their names in the zip file.
+    Zip(Vec<(String, PathBuf)>),
+}
+
+/// Finds what belongs to these paths, and the name of the download. Several are in a folder with the name of the one around all of them.
+fn find(project: &Project, paths: &[String]) -> Result<(String, Content), Failure> {
+    if let [path] = paths {
+        let (place, name) = (project.resolve(path)?, name_of(project, path));
+        if place.is_dir() {
+            return Ok((name.clone(), Content::Zip(vec![(name, place)])));
+        }
+        let (file, metadata) = open(&place).map_err(|error| failed("read", &name, &error))?;
+        return Ok((name, Content::File(file, metadata)));
+    }
+    let mut around = paths.first().map(Path::new).and_then(Path::parent).unwrap_or(Path::new(""));
+    while !paths.iter().all(|path| Path::new(path).parent().is_some_and(|folder| folder.starts_with(around))) {
+        // The paths come from the page, and one that is no name has no parent.
+        let Some(above) = around.parent() else { break };
+        around = above;
+    }
+    let name = name_of(project, &around.to_string_lossy());
+    let place = |path: &String| {
+        let own = Path::new(path).strip_prefix(around).unwrap_or(Path::new(path));
+        Ok((format!("{name}/{}", own.display()), project.place(path)?))
+    };
+    let places = paths.iter().map(place).collect::<Result<_, Failure>>()?;
+    Ok((name, Content::Zip(places)))
+}
+
 /// Looks for all errors before the download, because the browser does not show why one has failed.
-pub fn prepare(project: &Project, Location { path }: Location) -> Result<Ready, Failure> {
-    let place = project.resolve(&path)?;
-    let look = || if place.is_dir() { walk(&place, |_, _, _| Ok(())) } else { open(&place).map(|_| Vec::new()) };
-    let left_out = look().map_err(|error| failed("read", &name_of(project, &path), &error))?;
+pub fn prepare(project: &Project, Download { paths }: Download) -> Result<Ready, Failure> {
+    let left_out = match find(project, &paths)?.1 {
+        Content::File(..) => Vec::new(),
+        Content::Zip(places) => walk(&places, |_, _, _| Ok(())).map_err(|(name, error)| failed("read", &name, &error))?,
+    };
     let names = (!left_out.is_empty()).then(|| first_names(&left_out));
-    let ticket = project.downloads.add(path, left_out.into_iter().collect()).map_err(|error| {
+    let ticket = project.downloads.add(paths, left_out.into_iter().collect()).map_err(|error| {
         let error = format!("Cannot make an address for the download: {error}");
         Failure::new(StatusCode::INTERNAL_SERVER_ERROR, error)
     })?;
@@ -87,23 +127,21 @@ pub fn prepare(project: &Project, Location { path }: Location) -> Result<Ready, 
 
 /// Answers the browser itself, which has only the address.
 pub async fn send(project: Arc<Project>, ticket: &str) -> Result<Reply, Failure> {
-    let Some(Ticket { path, left_out, .. }) = project.downloads.take(ticket) else {
+    let Some(Ticket { paths, left_out, .. }) = project.downloads.take(ticket) else {
         return Err(Failure::new(StatusCode::NOT_FOUND, "This download is out of date. Start it again in the page."));
     };
-    let find = move || {
-        let (place, name) = (project.resolve(&path)?, name_of(&project, &path));
-        let file = if place.is_dir() { None } else { Some(open(&place).map_err(|error| failed("read", &name, &error))?) };
-        Ok((place, name, file))
-    };
-    let (place, name, file) = work::on_disk(find).await?;
+    let (name, content) = work::on_disk(move || find(&project, &paths)).await?;
 
     let (page, parts) = mpsc::channel(2);
-    let size = file.as_ref().map(|(_, metadata)| metadata.len());
-    let reply = api::attachment(api::stream(parts), &if size.is_some() { name.clone() } else { format!("{name}.zip") }, size);
-    tokio::task::spawn_blocking(move || match file {
-        Some((file, metadata)) => send_parts(file.take(metadata.len()), &page),
-        None => pack(&place, &name, &left_out, page),
-    });
+    let body = api::stream(parts);
+    let (reply, send): (_, Box<dyn FnOnce() + Send>) = match content {
+        Content::File(file, metadata) => {
+            let size = metadata.len();
+            (api::attachment(body, &name, Some(size)), Box::new(move || send_parts(file.take(size), &page)))
+        }
+        Content::Zip(places) => (api::attachment(body, &format!("{name}.zip"), None), Box::new(move || pack(&places, &left_out, page))),
+    };
+    tokio::task::spawn_blocking(send);
     Ok(reply)
 }
 
@@ -123,54 +161,56 @@ enum Found {
 }
 
 /// None for a pipe, a socket or a device.
-fn look(entry: &DirEntry) -> io::Result<Option<(Found, Metadata)>> {
-    let (path, metadata) = (entry.path(), entry.metadata()?);
+fn look(place: &Path) -> io::Result<Option<(Found, Metadata)>> {
+    let metadata = place.symlink_metadata()?;
     if metadata.is_dir() {
         return Ok(Some((Found::Folder, metadata)));
     }
     if metadata.is_symlink() {
-        let target = fs::read_link(path)?.into_os_string().into_string();
+        let target = fs::read_link(place)?.into_os_string().into_string();
         return Ok(Some((Found::Link(target.map_err(|_| io::Error::other("it is not UTF-8"))?), metadata)));
     }
     if !metadata.is_file() {
         return Ok(None);
     }
-    open(&path).map(|(file, metadata)| Some((Found::File(file), metadata)))
+    open(place).map(|(file, metadata)| Some((Found::File(file), metadata)))
 }
 
-/// Goes through a folder and all folders in it. A link is never followed, so this ends and stays inside.
+/// Goes through files and folders and all that is in them. A link is never followed, so this ends and stays inside.
 /// Returns what cannot be read, and what has a name that no zip file can have. What is gone in the meantime is no loss.
-fn walk(top: &Path, mut take: impl FnMut(&str, Found, &Metadata) -> io::Result<()>) -> io::Result<Vec<String>> {
-    let (mut left_out, mut folders) = (Vec::new(), vec![String::new()]);
-    let is_loss = |error: &io::Error| error.kind() != ErrorKind::NotFound;
-    while let Some(folder) = folders.pop() {
-        let entries = match fs::read_dir(top.join(&folder)).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
-            Ok(entries) => entries,
-            Err(error) if folder.is_empty() => return Err(error),
-            Err(error) => {
-                left_out.extend(is_loss(&error).then_some(folder));
-                continue;
-            }
-        };
-        for entry in &entries {
-            let name = entry.file_name();
-            let path = PathBuf::from(&folder).join(&name);
-            let Some(path) = path.to_str() else {
-                left_out.push(path.to_string_lossy().into_owned());
-                continue;
+/// Only what the user has chosen himself has to be there, and an error comes with its name.
+fn walk(
+    places: &[(String, PathBuf)],
+    mut take: impl FnMut(&str, Found, &Metadata) -> io::Result<()>,
+) -> Result<Vec<String>, (String, io::Error)> {
+    let mut left_out = Vec::new();
+    for chosen in places {
+        let mut waiting = vec![chosen.clone()];
+        while let Some((name, place)) = waiting.pop() {
+            let read = || {
+                let Some((found, metadata)) = look(&place)? else { return Ok(None) };
+                let entries = match found {
+                    Found::Folder => fs::read_dir(&place)?.collect::<io::Result<Vec<_>>>()?,
+                    _ => Vec::new(),
+                };
+                Ok(Some((found, metadata, entries)))
             };
-            let (found, metadata) = match look(entry) {
+            let (found, metadata, entries) = match read() {
                 Ok(Some(found)) => found,
                 Ok(None) => continue,
+                Err(error) if name == chosen.0 => return Err((name, error)),
                 Err(error) => {
-                    left_out.extend(is_loss(&error).then(|| path.into()));
+                    left_out.extend((error.kind() != ErrorKind::NotFound).then_some(name));
                     continue;
                 }
             };
-            if matches!(found, Found::Folder) {
-                folders.push(path.into());
+            for entry in entries {
+                match entry.file_name().to_str() {
+                    Some(own) => waiting.push((format!("{name}/{own}"), entry.path())),
+                    None => left_out.push(format!("{name}/{}", entry.file_name().to_string_lossy())),
+                }
             }
-            take(path, found, &metadata)?;
+            take(&name, found, &metadata).map_err(|error| (name, error))?;
         }
     }
     Ok(left_out)
@@ -196,14 +236,14 @@ impl Write for Output {
     }
 }
 
-/// Sends a folder as a zip file with this folder in it. After an error, the connection breaks off, so the browser knows that it is incomplete.
+/// Sends files and folders as a zip file. After an error, the connection breaks off, so the browser knows that it is incomplete.
 /// That also happens when something is missing that is not in `known`, because the page can no longer say so.
-fn pack(top: &Path, name: &str, known: &HashSet<String>, page: mpsc::Sender<io::Result<Bytes>>) {
+fn pack(places: &[(String, PathBuf)], known: &HashSet<String>, page: mpsc::Sender<io::Result<Bytes>>) {
     let is_over = Rc::new(Cell::new(false));
     let output = Output { page: page.clone(), is_over: is_over.clone() };
     let mut archive = ZipWriter::new_stream(BufWriter::with_capacity(CHUNK, output));
-    let mut add = |path: &str, found: Found, metadata: &Metadata| {
-        let (path, options) = (format!("{name}/{path}"), options(metadata));
+    let add = |path: &str, found: Found, metadata: &Metadata| {
+        let options = options(metadata);
         match found {
             Found::Folder => archive.add_directory(path, options)?,
             Found::Link(target) => archive.add_symlink(path, target, options)?,
@@ -214,11 +254,13 @@ fn pack(top: &Path, name: &str, known: &HashSet<String>, page: mpsc::Sender<io::
         }
         Ok(())
     };
-    let packed = top.metadata().and_then(|metadata| add("", Found::Folder, &metadata)).and_then(|()| walk(top, &mut add));
-    let packed = packed.and_then(|left_out| match left_out.iter().find(|path| !known.contains(*path)) {
-        Some(path) => Err(io::Error::other(format!("{path} cannot be read any more"))),
-        None => Ok(()),
-    });
+    let packed = match walk(places, add) {
+        Err((_, error)) => Err(error),
+        Ok(left_out) => match left_out.iter().find(|path| !known.contains(*path)) {
+            Some(path) => Err(io::Error::other(format!("{path} cannot be read any more"))),
+            None => Ok(()),
+        },
+    };
     // An archive that is dropped writes its end, which would make it look complete.
     is_over.set(is_over.get() || packed.is_err());
     let ended = packed.and_then(|()| Ok(archive.finish()?.into_inner().into_inner()?));
@@ -255,7 +297,12 @@ mod tests {
     use crate::web::files::tests::project;
 
     fn prepared(project: &Project, path: &str) -> Result<Ready, (u16, String)> {
-        prepare(project, Location { path: path.into() }).map_err(|failure| (failure.status.as_u16(), failure.error))
+        prepared_all(project, &[path])
+    }
+
+    fn prepared_all(project: &Project, paths: &[&str]) -> Result<Ready, (u16, String)> {
+        prepare(project, Download { paths: paths.iter().map(|path| path.to_string()).collect() })
+            .map_err(|failure| (failure.status.as_u16(), failure.error))
     }
 
     fn ticket(ready: &Ready) -> &str {
@@ -370,6 +417,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn several_files_arrive_in_the_folder_around_them() {
+        let (root, project) =
+            project(&[("src/a", "a"), ("src/deep/a", "deep"), ("src/deep/other", ""), ("src/b/c", "c"), ("lib/a", "lib")]);
+        symlink("a", project.folder().join("src/link")).unwrap();
+        symlink("../other", project.folder().join("out")).unwrap();
+        fs::write(root.path().join("other/secret"), "secret").unwrap();
+        let project = Arc::new(project);
+        let names = async |paths: &[&str]| {
+            let reply = send(project.clone(), ticket(&prepared_all(&project, paths).unwrap())).await.unwrap();
+            let name = reply.headers()["content-disposition"].to_str().unwrap().rsplit("''").next().unwrap().to_string();
+            (name, unpacked(all(reply).await).into_keys().collect::<Vec<_>>().join(" "))
+        };
+        let (name, files) = names(&["src/a", "src/deep/a", "src/b", "src/link"]).await;
+        assert_eq!((&*name, &*files), ("src.zip", "src/a src/b/ src/b/c src/deep/a src/link"));
+        let (name, files) = names(&["src/a", "lib/a", "out"]).await;
+        assert_eq!((&*name, &*files), ("work.zip", "work/lib/a work/out work/src/a"));
+        assert_eq!(prepared_all(&project, &["src/a", "gone"]).unwrap_err(), (404, "work/gone does not exist.".into()));
+        assert_eq!(prepared_all(&project, &["src/a", "out/secret"]).unwrap_err().0, 403);
+        for paths in [&[][..], &["..", "a"], &["", "src"], &["/etc/passwd", "src/a"]] {
+            assert!(prepared_all(&project, paths).is_err() || paths.is_empty(), "{paths:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn what_cannot_be_read_is_named() {
         let (_root, project) = project(&[("data/open", "a"), ("data/closed", "b"), ("data/folder/c", "c")]);
         let data = project.folder().join("data");
@@ -388,8 +459,8 @@ mod tests {
         set("folder", 0o755);
         let mut names: Vec<_> = left_out.as_deref().unwrap().split(", ").collect();
         names.sort();
-        assert_eq!(names, ["caf\u{fffd}", "closed", "folder"]);
-        assert_eq!(entries.into_keys().collect::<Vec<_>>(), ["data/", "data/folder/", "data/open"]);
+        assert_eq!(names, ["data/caf\u{fffd}", "data/closed", "data/folder"]);
+        assert_eq!(entries.into_keys().collect::<Vec<_>>(), ["data/", "data/open"]);
         assert!(alone.1.starts_with("Cannot read closed: "), "{}", alone.1);
 
         // The page cannot say that another one is missing by now, so the download has to fail.
@@ -423,13 +494,14 @@ mod tests {
     fn an_archive_that_breaks_off_does_not_look_complete() {
         let (_root, project) = project(&[("src/a", "a")]);
         let (page, mut parts) = mpsc::channel(10);
-        pack(&project.folder().join("gone"), "gone", &HashSet::new(), page);
+        let places = |name: &str| vec![(name.to_string(), project.folder().join(name))];
+        pack(&places("gone"), &HashSet::new(), page);
         assert!(parts.blocking_recv().unwrap().is_err());
         assert!(parts.blocking_recv().is_none());
 
         // The user has cancelled it.
         let (page, parts) = mpsc::channel(10);
         drop(parts);
-        pack(&project.folder().join("src"), "src", &HashSet::new(), page);
+        pack(&places("src"), &HashSet::new(), page);
     }
 }

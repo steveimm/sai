@@ -817,7 +817,7 @@ fn a_download_has_an_address_for_one_use_and_an_upload_needs_the_login() {
     let sandbox = Sandbox::new("serve-transfer", |_, _| text("Hello."));
     sandbox.write("work/a.html", "<script>alert(1)</script>");
     let server = Server::start(&sandbox);
-    let (status, ready) = server.ask("POST", "/api/files/download", json!({ "path": "a.html" }));
+    let (status, ready) = server.ask("POST", "/api/files/download", json!({ "paths": ["a.html"] }));
     assert_eq!(status, 200, "{ready}");
     let address = ready["address"].as_str().unwrap();
     assert!(!address.contains(&server.token));
