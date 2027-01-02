@@ -1,4 +1,4 @@
-//! Moves files to the trash of the system, so that the user can bring back what a discard takes away.
+//! Moves files to the trash of the system, so that the user can bring back what a discard or an upload takes away.
 
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,7 @@ mod system {
 
     use super::*;
     use crate::files::create_private_dir;
-    use crate::text::{home, new_id};
+    use crate::text::{escape, home, new_id};
 
     /// The most bytes that a name can have together with the ending of its information. Most drives allow 255.
     const MAX_NAME: usize = 245;
@@ -30,7 +30,7 @@ mod system {
         top: Option<PathBuf>,
     }
 
-    /// Moves files, but no folders. Returns those that stay, and why.
+    /// Moves files and folders. Returns those that stay, and why.
     /// It never copies one to another drive, because that can take long and stop halfway.
     pub fn send(project: &Path, files: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
         let mut places = HashMap::new();
@@ -127,22 +127,12 @@ mod system {
         let (path, mut writer) = info;
         let origin = trash.top.as_ref().and_then(|top| file.strip_prefix(top).ok()).unwrap_or(file);
         let date = Local::now().format("%Y-%m-%dT%H:%M:%S");
-        let text = format!("[Trash Info]\nPath={}\nDeletionDate={date}\n", escape(origin));
+        let text = format!("[Trash Info]\nPath={}\nDeletionDate={date}\n", escape(origin.as_os_str().as_bytes()));
         let moved = writer.write_all(text.as_bytes()).and_then(|()| fs::rename(file, place));
         if moved.is_err() {
             let _ = fs::remove_file(path);
         }
         moved
-    }
-
-    /// As in an address.
-    fn escape(path: &Path) -> String {
-        let byte = |byte: &u8| match byte {
-            b'/' | b'-' | b'_' | b'.' | b'~' => char::from(*byte).to_string(),
-            byte if byte.is_ascii_alphanumeric() => char::from(*byte).to_string(),
-            byte => format!("%{byte:02X}"),
-        };
-        path.as_os_str().as_bytes().iter().map(byte).collect()
     }
 
     #[cfg(test)]
@@ -180,8 +170,10 @@ mod system {
             for info in names(trash.join("info")) {
                 let text = fs::read_to_string(trash.join("info").join(&info)).unwrap();
                 let place = trash.join("files").join(info.strip_suffix(".trashinfo").unwrap());
-                let path =
-                    paths.iter().find(|path| text.starts_with(&format!("[Trash Info]\nPath={}\nDeletionDate=2", escape(path)))).unwrap();
+                let path = paths
+                    .iter()
+                    .find(|path| text.starts_with(&format!("[Trash Info]\nPath={}\nDeletionDate=2", escape(path.as_os_str().as_bytes()))))
+                    .unwrap();
                 assert!(path.symlink_metadata().is_err());
                 if path == &paths[5] {
                     assert_eq!(fs::read_link(place).unwrap(), Path::new("a"));
@@ -189,7 +181,7 @@ mod system {
                     assert_eq!(fs::read(place).unwrap(), path.as_os_str().as_bytes());
                 }
             }
-            assert_eq!(escape(Path::new("/a b/ü%")), "/a%20b/%C3%BC%25");
+            assert_eq!(escape("/a b/ü%".as_bytes()), "/a%20b/%C3%BC%25");
             assert_eq!(fs::read_to_string(trash.join("files/-rf")).unwrap(), "of another program");
         }
 
@@ -240,7 +232,7 @@ mod system {
     /// All paths together have to fit into the arguments of a program.
     const MAX_FILES: usize = 500;
 
-    /// Moves files. Returns those that stay, and why.
+    /// Moves files and folders. Returns those that stay, and why.
     pub fn send(_project: &Path, files: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
         let mut left = Vec::new();
         for files in files.chunks(MAX_FILES) {

@@ -88,8 +88,11 @@ fn write_in_place(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut file = File::options().write(true).create(true).truncate(false).open(path)?;
     file.write_all(data)?;
     file.set_len(data.len() as u64)?;
+    close(file)
+}
 
-    // Network drives can report a full disk only here.
+/// Network drives can report a full disk only here, and dropping a file hides that.
+pub fn close(file: File) -> std::io::Result<()> {
     if unsafe { libc::close(file.into_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
@@ -121,7 +124,11 @@ pub struct TemporaryFolder(PathBuf);
 
 impl TemporaryFolder {
     pub fn new(parent: &Path) -> std::io::Result<Self> {
-        let path = parent.join(format!("sai-{}", new_id()));
+        Self::with_prefix(parent, "sai-")
+    }
+
+    pub fn with_prefix(parent: &Path, prefix: &str) -> std::io::Result<Self> {
+        let path = parent.join(format!("{prefix}{}", new_id()));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self(path))
     }

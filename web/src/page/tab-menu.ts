@@ -6,5 +6,5 @@ import type { Tab } from "./tabs.ts"
 
 /** The menu of a right click on a tab. */
 export function openTabMenu({ clientX, clientY }: MouseEvent, { path }: Tab, attempt: Attempt) {
-    openMenu({ x: clientX, y: clientY }, [{ name: "Add to sai", run: () => addToSai(path) }, ...copyItems(path, attempt)])
+    openMenu({ x: clientX, y: clientY }, [{ name: "Add to sai", run: () => addToSai([path]) }, ...copyItems([path], attempt)])
 }

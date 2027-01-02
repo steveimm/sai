@@ -8,8 +8,11 @@ use ts_rs::{Config, TS};
 use crate::files::TemporaryFolder;
 use crate::web::agents::CloseAgent;
 use crate::web::api::Failure;
+use crate::web::files::download::{Download, Ready};
+use crate::web::files::merge::{Move, Moved};
 use crate::web::files::names::{Links, Name, Names};
 use crate::web::files::search::{Found, Replace, Replaced, Search};
+use crate::web::files::upload::{Arriving, Upload};
 use crate::web::files::{Entry, Location, NewEntry, Opening, Rename, Save, Saved, TextFile, Together, Wanted};
 use crate::web::git::blame::Blame;
 use crate::web::git::branches::{Branches, Target};
@@ -47,6 +50,7 @@ fn the_types_of_the_page_are_up_to_date() {
         Failure FromPage ToPage CloseAgent Welcome Open Close ClosedFolder Typed Folder Changes Branches Target Sides OfChange SideOfCommit Undone More
         CommitFile OfCommit Blame Location Entry Opening TextFile Save Saved NewEntry Rename Found Replace Replaced Search Name Names Links Wanted
         Together Ended WantedServer Programs Part Environments Choice CloseTerminal Closed
+        Download Ready Arriving Upload Move Moved
     }
     fs::write(folder.path().join("widths.ts"), widths()).unwrap();
 

@@ -2,7 +2,7 @@ import type { ShowRow } from "../parts/rows.tsx"
 import type { Row } from "./tree.ts"
 
 /** The row of a tree in which something has happened. */
-export function rowOf(event: Event, rows: Row[]): Row | undefined {
+export function rowOf(event: Pick<Event, "target">, rows: Row[]): Row | undefined {
     const element = (event.target as Element).closest<HTMLElement>("[data-index]")
     return element ? rows[Number(element.dataset.index)] : undefined
 }

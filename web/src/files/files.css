@@ -1,0 +1,40 @@
+.uploading {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--list-row);
+    padding: 0 12px;
+    border-top: 1px solid var(--line);
+    color: var(--dim);
+}
+
+.uploading .one-line {
+    flex: 1;
+}
+
+/* The rows that are selected together, and where a drop goes: a folder with all that is shown of it, or the whole project. */
+.row:has(.name.picked),
+.row:has(.name.target),
+.files.target,
+.files.target .row {
+    background: var(--selected);
+}
+
+/* A selected row that is not in the target has to differ from it. */
+.files:has(.name.target) .row:has(.name.picked:not(.target)) {
+    background: var(--hover);
+}
+
+.part.target {
+    text-decoration: underline;
+}
+
+.listed {
+    max-height: 40vh;
+    margin: 12px 0;
+    padding: 0;
+    overflow: auto;
+    list-style: none;
+    overflow-wrap: anywhere;
+}

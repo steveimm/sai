@@ -1,6 +1,9 @@
+pub mod download;
+pub mod merge;
 pub mod names;
 mod patterns;
 pub mod search;
+pub mod upload;
 pub mod watch;
 
 use std::collections::HashSet;
@@ -11,7 +14,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::StatusCode;
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
@@ -121,7 +124,7 @@ pub struct NewEntry {
     is_folder: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Rename {
     from: String,
@@ -300,19 +303,20 @@ async fn send(place: PathBuf, name: String, known: String, is_wanted: bool) -> R
     let Some((file, head, size, version)) = work::on_disk(open).await? else { return Ok(api::unchanged()) };
 
     let (page, parts) = mpsc::channel(2);
-    tokio::task::spawn_blocking(move || {
-        // It can have grown since, and the page expects exactly this size.
-        let mut rest = head.as_slice().chain(file).take(size);
-        loop {
-            let mut part = Vec::with_capacity(CHUNK);
-            // With less than its size, the connection ends, and the page asks again.
-            let Ok(1..) = rest.by_ref().take(CHUNK as u64).read_to_end(&mut part) else { break };
-            if page.blocking_send(Bytes::from(part)).is_err() {
-                break;
-            }
-        }
-    });
+    // It can have grown since, and the page expects exactly this size.
+    tokio::task::spawn_blocking(move || send_parts(head.as_slice().chain(file).take(size), &page));
     Ok(api::bytes(api::stream(parts), size, &version))
+}
+
+/// Sends a file whose size the browser knows. With less than that, the connection ends, so it hears of every error.
+fn send_parts(mut file: impl Read, page: &mpsc::Sender<io::Result<Bytes>>) {
+    loop {
+        let mut part = Vec::with_capacity(CHUNK);
+        let Ok(1..) = file.by_ref().take(CHUNK as u64).read_to_end(&mut part) else { break };
+        if page.blocking_send(Ok(Bytes::from(part))).is_err() {
+            break;
+        }
+    }
 }
 
 /// The same for a version that git has.
@@ -324,7 +328,7 @@ pub fn bytes_of_version(path: &str, bytes: Vec<u8>, known: &str, is_wanted: bool
     check_size(path, bytes.len() as u64, is_wanted)?;
     check_pointer(path, &bytes)?;
     let size = bytes.len() as u64;
-    Ok(api::bytes(Full::from(bytes).boxed_unsync(), size, &version))
+    Ok(api::bytes(api::whole(Full::from(bytes)), size, &version))
 }
 
 fn check_pointer(path: &str, head: &[u8]) -> Result<(), Failure> {
@@ -407,6 +411,11 @@ pub fn save_all(project: &Project, Together { files }: Together) -> Result<(), F
     Ok(())
 }
 
+/// The path of something in a folder, which is empty for the project.
+fn at(folder: &str, path: &str) -> String {
+    if folder.is_empty() { path.into() } else { format!("{folder}/{path}") }
+}
+
 fn already_there(path: &str) -> Failure {
     Failure::new(StatusCode::CONFLICT, format!("{path} already exists."))
 }
@@ -454,6 +463,8 @@ pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Fail
 pub mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::Barrier;
+
+    use http_body_util::BodyExt;
 
     use super::*;
     use crate::files::TemporaryFolder;

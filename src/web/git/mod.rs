@@ -4,7 +4,7 @@ pub mod changes;
 pub mod commits;
 pub mod hidden;
 pub mod remote;
-mod trash;
+pub mod trash;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

@@ -127,12 +127,15 @@ src/web/git/blame.rs     finds the commit that has changed each line of a file l
 src/web/git/commits.rs   lists commits and their files, commits, and takes the latest one back
 src/web/git/remote.rs    pushes, pulls, and does both
 src/web/git/branches.rs  lists, switches and creates branches
-src/web/git/trash.rs     moves files to the trash of the system
+src/web/git/trash.rs     moves files and folders to the trash of the system, also for an upload
 src/web/files/mod.rs       lists, reads, saves, creates, renames and deletes files
 src/web/files/search.rs    searches in all files, and replaces what the page has shown
 src/web/files/patterns.rs  which files a search includes and excludes
 src/web/files/names.rs     finds a file by a part of its name, by a path that is typed, or by one in the output of sai
 src/web/files/watch.rs     tells a tab what has changed on disk
+src/web/files/download.rs  sends a file, or several and folders as a zip file, to the computer with the browser
+src/web/files/upload.rs    takes files and folders from there
+src/web/files/merge.rs     brings files and folders to their place, for an upload and a move
 src/web/language/mod.rs          the language servers that sai knows, and the connection of a tab to one
 src/web/language/process.rs      a running language server, which stays while its pages come and go
 src/web/language/programs.rs     finds, installs, updates and removes their programs, and what the view shows of them
@@ -162,7 +165,7 @@ web/src/page/          the frame around the views, and where the user is in it
   tabs.ts              the open tabs of all groups, and the focused group, with tab-bar.tsx for each row of tabs
   tab-menu.ts          the menu of a right click on a tab
   close-dialog.tsx     asks about unsaved text before its last tab is closed
-  drag.ts              follows the pointer with a file or a tab, with drop.ts for where it may go and what it changes there
+  drag.ts              follows the pointer with a file or a tab, with drop.ts for where it may go in the groups and what it changes there
   panes.ts             mode, view, and which panes are open and how large
   folders.tsx          the list of folders, to open and close them
   agents.tsx           the list of agents, to start, attach and stop them
@@ -197,6 +200,7 @@ web/src/editor/        texts on screen
   scroll-bar.ts        the scroll bar of the editor and of a diff
   scroll-marks.ts      shows on it where the changes, the matches and the errors are
   documents.ts         the open files: their text, saving and conflicts
+  moves.ts             renames and moves files, and their tabs and texts with them
   places.ts            the cursor, the scroll position and the history of each tab with a file
   steps.ts             which changes undo takes back together, also in another view of the same file
   unsaved.ts           which files have unsaved text, and its copy in the browser
@@ -236,6 +240,10 @@ web/src/files/         finding files
   locate.ts            the one path of the page for a file that is about to be opened
   names.tsx            opens a file by its name or its path
   search.tsx           the view of the search in all files
+  selection.ts         the rows that are selected together
+  target.ts            the folder that gets what is dragged over the tree, from the system or from the tree itself
+  questions.tsx        asks before files are deleted or replaced
+  upload.tsx           uploads what the user chooses or drops on the tree, with items.ts for what is in a drop or a chosen folder
 
 web/src/git/           changes and commits
   changes.tsx          the view on the left, with commits.tsx for the commits below the changes and their files
@@ -585,6 +593,7 @@ web/src/terminal/      sai and the shells
 
 - Every route but the files of the page needs the token, and every request that changes something an `Origin` that equals `Host`.
   `Server::route` checks both before any handler runs.
+  Only the address of a download has a ticket in place of the token, see "Download and upload".
 - The token is never a cookie, and never in the page, a log or the arguments of a program.
   `Host` is not checked, because a page that comes through DNS rebinding has no token, and a check would break `tailscale serve`.
 - Any page can open the address of sai with a wrong token or a folder of its choice.
@@ -766,6 +775,56 @@ web/src/terminal/      sai and the shells
 - The folders at the top of the tree are copies of their rows, which lie over the list and never have the focus or a field.
   What scrolls to a row or looks for the first one on the screen has to leave room for them, see `reveal` and `stickyEnd`.
 - A page without an encrypted connection has no `navigator.clipboard`, so what a click copies goes through `parts/copy.ts`.
+
+#### Download and upload
+
+- The browser saves a large file without keeping it in its memory only when it follows an address itself, and a link cannot send the token.
+  So the page asks for an address with a ticket, which has as many random bits as the token, reads one path, and works once and for a minute.
+  It is never written to the journal.
+- The browser does not say why a download has failed.
+  So `download::prepare` finds all errors before, and names what cannot be read and is missing in the zip file.
+- A zip file is written while it is sent, so nobody knows its size.
+  After an error, the connection has to break off, or the file would look complete.
+  `ZipWriter` writes the end of the archive even when it is dropped, see `Output::is_over`.
+- `walk` follows no link, and a link goes into the zip file as a link.
+  So nothing outside of the project gets in, and a circle of links ends.
+- A connection without a login ends after 30 seconds, so one with a download counts as logged in.
+- An upload is one request with all files, so the server keeps nothing between two requests.
+  The files are written to a folder `.sai-upload-…` in the target first, because only a move on the same drive happens at once.
+  Only when all is there, `merge.rs` brings them to their place, so a tab that is closed leaves nothing behind.
+- A kill or the end of the server can leave this folder, because deleting many files takes longer than the server waits.
+  So the tree shows it like any ignored folder, and nothing deletes it by itself, because another server can be using it.
+- The names come from another computer, so `check` refuses every part of a path that is no name.
+  Whoever adds a path to an upload has to check it there.
+- After an error, the server reads the rest of an upload, or the browser would show a lost connection in place of the error.
+  So `existing` finds what it can before anything is sent, such as a folder that takes no files.
+- `fetch` does not tell how much it has sent, so `upload.tsx` uses `XMLHttpRequest`.
+  The body is a `Blob` of the files, which the browser reads from the disk while it sends them.
+- No browser has a dialog for files and folders together, so the menu has an entry for each.
+- To check a change of this, drop a folder with more than 100 files from another program, because `readEntries` gives only 100 at once.
+
+#### Moving and replacing
+
+- An upload and a move both make a `Plan` first, and nothing changes before the user has allowed all that it replaces.
+  A file that appears after the question stays, because nobody was asked about it.
+- A file is replaced in three steps, see `Step::replace`: the new one gets a name `.sai-move-…` beside the old one,
+  the old one goes to the trash, and the new one takes its place.
+  A move can fail for many reasons that no plan foresees, such as a read-only folder, and all of them show in the first step.
+  It is one file after the other, and the end of the server waits for the one that is under way, see `merge::end`.
+  So only a crash or a kill can leave a new file under the name `.sai-move-…`, and its old one is still in its place or in the trash.
+- A move can have thousands of rows, so nothing in it may search all rows, or change the open folders, for each path.
+- Folders are merged, and a link to a folder counts as a file, so nothing is written to where it leads.
+  A file never replaces a folder, because all that is in it would go too.
+- A save that arrives after a move would create the file at its old path again, and the moved one would have the old text.
+  So `whileStill` lets no document in `from` or `to` read or save until the move is done, also for F2.
+- The server answers a move with each file and folder that has really moved, and only those take their tabs along.
+- A file with unsaved text is not replaced, see `mayReplace`.
+  Its question is outside of the view with the files, because a dialog in a hidden view blocks the page and nobody sees it.
+- An action is about all selected rows only when it starts at one of them, as in VS Code, see `actingOn`.
+  A selected row that is not on screen any more does not count.
+- A press moves the focus before its click comes, so `createSelection` keeps the row that had it before.
+- A drop in the tree goes where the mark was seen last, and is not looked up again at the release, because the rows can have moved.
+- What is dropped beside the tree belongs to the browser and the editor, which inserts a file into an open text.
 
 #### Search
 

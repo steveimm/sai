@@ -7,7 +7,7 @@ import { answer, connections, latest, listeners, open, pass, posted, reset, serv
 const { featuresOf, none } = await import("../src/editor/codemirror.ts")
 const { leadTo, serverOf, unserved } = await import("../src/language/languages.ts")
 const { pathOf, uriOf } = await import("../src/language/language.ts")
-const { moveDocuments } = await import("../src/editor/documents.ts")
+const { moveDocuments } = await import("../src/editor/moves.ts")
 const programs = await import("../src/language/programs.ts")
 const { closeTab, openTab } = await import("../src/page/tabs.ts")
 

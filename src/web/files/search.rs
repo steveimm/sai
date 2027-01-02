@@ -231,7 +231,7 @@ fn utf16_length(text: &[u8]) -> usize {
 
 /// What goes to the page while the search runs.
 struct Output {
-    page: mpsc::Sender<Bytes>,
+    page: mpsc::Sender<io::Result<Bytes>>,
     waiting: Vec<u8>,
     sent: Instant,
 }
@@ -248,7 +248,7 @@ impl Output {
         if self.waiting.is_empty() {
             !self.page.is_closed()
         } else {
-            self.page.blocking_send(std::mem::take(&mut self.waiting).into()).is_ok()
+            self.page.blocking_send(Ok(std::mem::take(&mut self.waiting).into())).is_ok()
         }
     }
 }
@@ -402,7 +402,7 @@ mod tests {
         search_folder(project.folder(), scope, &query.matcher().unwrap(), Output { page, waiting: Vec::new(), sent: Instant::now() });
         let mut text = Vec::new();
         while let Ok(bytes) = found.try_recv() {
-            text.extend_from_slice(&bytes);
+            text.extend_from_slice(&bytes.unwrap());
         }
         let mut files: Vec<Value> = text.split_inclusive(|byte| *byte == b'\n').map(|line| serde_json::from_slice(line).unwrap()).collect();
         let end = files.pop().unwrap();

@@ -813,6 +813,37 @@ fn a_picture_needs_the_login_and_is_never_a_page() {
 }
 
 #[test]
+fn a_download_has_an_address_for_one_use_and_an_upload_needs_the_login() {
+    let sandbox = Sandbox::new("serve-transfer", |_, _| text("Hello."));
+    sandbox.write("work/a.html", "<script>alert(1)</script>");
+    let server = Server::start(&sandbox);
+    let (status, ready) = server.ask("POST", "/api/files/download", json!({ "paths": ["a.html"] }));
+    assert_eq!(status, 200, "{ready}");
+    let address = ready["address"].as_str().unwrap();
+    assert!(!address.contains(&server.token));
+    let (status, reply) = server.request("GET", address, &[], "");
+    assert_eq!((status, reply.split_once("\r\n\r\n").unwrap().1), (200, "<script>alert(1)</script>"));
+    for header in ["content-type: application/octet-stream", "content-disposition: attachment; filename*=UTF-8''a.html"] {
+        assert!(reply.lines().any(|line| line == header), "{reply}");
+    }
+    assert_eq!(server.request("GET", address, &[], "").0, 404);
+
+    let head = json!({ "folder": "", "replaced": [], "items": [{ "path": "new/b", "size": 4 }] }).to_string();
+    let path = format!("{}/api/files/upload?size={}", server.project, head.len());
+    let (login, own) = (("authorization", &*format!("Bearer {}", server.token)), ("origin", &*format!("http://{}", server.address)));
+    let bytes = ("content-type", "application/octet-stream");
+    let send = |headers: &[(&str, &str)]| server.request("POST", &path, headers, &format!("{head}text")).0;
+    assert_eq!(send(&[own, bytes]), 401);
+    assert_eq!(send(&[login, bytes]), 403);
+    assert_eq!(send(&[login, ("origin", "http://elsewhere"), bytes]), 403);
+    assert_eq!(send(&[login, own, ("content-type", "text/plain")]), 415);
+    assert!(!sandbox.path("work/new").exists());
+    assert_eq!(send(&[login, own, bytes]), 200);
+    assert_eq!(std::fs::read_to_string(sandbox.path("work/new/b")).unwrap(), "text");
+    assert_eq!(send(&[login, own, bytes]), 409);
+}
+
+#[test]
 fn a_search_streams_its_matches_and_replaces_them() {
     let sandbox = Sandbox::new("serve-search", |_, _| text("Hello."));
     sandbox.write("work/a.txt", "one two\r\n");

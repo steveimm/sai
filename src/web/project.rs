@@ -11,6 +11,7 @@ use crate::find::FileIndex;
 use crate::start;
 use crate::text::new_id;
 use crate::web::api::Failure;
+use crate::web::files::download::Downloads;
 use crate::web::git::Repository;
 use crate::web::language::{Languages, disk};
 use crate::web::terminal::Terminals;
@@ -48,6 +49,7 @@ pub struct Project {
     closed: CancellationToken,
     pub names: Mutex<FileIndex>,
     pub languages: Languages,
+    pub downloads: Downloads,
 }
 
 impl Project {
@@ -56,7 +58,18 @@ impl Project {
         let names = Mutex::new(FileIndex::new(folder.clone()));
         let running = TaskTracker::new();
         let (repository, languages, closed) = (Repository::default(), Languages::default(), CancellationToken::new());
-        Ok(Self { id: new_id(), folder, terminals: Terminals::new(running.clone()), running, repository, closed, names, languages })
+        let downloads = Downloads::default();
+        Ok(Self {
+            id: new_id(),
+            folder,
+            terminals: Terminals::new(running.clone()),
+            running,
+            repository,
+            closed,
+            names,
+            languages,
+            downloads,
+        })
     }
 
     /// Runs what goes on without a request, until the project is closed.

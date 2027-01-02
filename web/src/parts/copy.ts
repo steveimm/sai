@@ -16,8 +16,8 @@ async function copy(text: string) {
     if (!isDone) throw new Error(`The browser does not let this page copy ${text}`)
 }
 
-/** The entries of a menu that copy the path of a file or a folder. One outside of the project has only its whole path. */
-export function copyItems(path: string, attempt: Attempt): Item[] {
-    const item = (name: string, text: string) => ({ name, run: () => void attempt(() => copy(text)) })
-    return [item("Copy path", wholePath(path)), ...(isOutside(path) ? [] : [item("Copy relative path", path)])]
+/** The entries of a menu that copy the paths of files and folders, each in a line. One outside of the project has only its whole path. */
+export function copyItems(paths: string[], attempt: Attempt): Item[] {
+    const item = (name: string, lines: string[]) => ({ name, run: () => void attempt(() => copy(lines.join("\n"))) })
+    return [item("Copy path", paths.map(wholePath)), ...(paths.some(isOutside) ? [] : [item("Copy relative path", paths)])]
 }

@@ -49,8 +49,32 @@ const storage = Object.create({
 
 const hashOf = (text: string) => `hash of ${text}`
 
+/** What the server says to a move, which changes the files as `rename` does. */
+let asks: string[] = []
+
+/** Gives all files in `from` another path, as on disk. */
+function rename(from: string, to: string) {
+    for (const [path, text] of [...files]) {
+        if (path !== from && !path.startsWith(`${from}/`)) continue
+        files.delete(path)
+        files.set(to + path.slice(from.length), text)
+    }
+}
+
 async function answer(address: string, { method, body, signal }: RequestInit) {
     const { pathname, searchParams } = new URL(address, "http://a")
+    if (/rename|move/.test(pathname)) {
+        const input = JSON.parse(String(body))
+        requests.push(pathname.replace(/.*\//, ""))
+        if (pathname.endsWith("rename")) {
+            rename(input.from, input.to)
+            return Response.json(null)
+        }
+        if (asks.some((path) => !input.replaced.includes(path))) return Response.json({ asks, moved: [], problem: null })
+        const moved = input.from.map((from: string) => ({ from, to: `${input.to}/${from.split("/").at(-1)}` }))
+        for (const { from, to } of moved) rename(from, to)
+        return Response.json({ asks: [], moved, problem: null })
+    }
     if (!pathname.endsWith("/api/file")) return Response.json({ id: "1", folder: "/work", version })
     const input = method === "PUT" ? JSON.parse(String(body)) : { path: searchParams.get("path") }
     requests.push(`${method} ${input.path}`)
@@ -95,7 +119,8 @@ const { keepPlace, placeOf } = await import("../src/editor/places.ts")
 const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("../src/editor/unsaved.ts")
 const { connection, start } = await import("../src/server.ts")
 restoreTabs("/work")
-const { documentAt, moveDocuments, saveSelected } = await import("../src/editor/documents.ts")
+const { documentAt, saveSelected } = await import("../src/editor/documents.ts")
+const { moveDocuments, moveFiles, renameFile } = await import("../src/editor/moves.ts")
 const { allow, isAllowed } = await import("../src/editor/large.ts")
 const { setText, showsMedia } = await import("../src/media/media.ts")
 
@@ -700,6 +725,54 @@ test("the tabs follow a renamed folder with their unsaved text", async () => {
     saveSelected()
     await settle()
     assert.equal(files.get("lib/a"), "mine")
+})
+
+test("a save that is under way while its file gets another name does not bring the old path back", async () => {
+    for (const isMoved of [false, true]) {
+        const document = await open("src/a", "one")
+        document.edit(Text.of(["two"]))
+        let go = () => {}
+        gate = new Promise((done) => {
+            go = done
+        })
+        requests.length = 0
+        const saved = document.save()
+        await settle()
+        const renamed = isMoved ? moveFiles({ from: ["src/a"], to: "lib", replaced: [] }) : renameFile("src/a", "lib/a")
+        await settle()
+        // What the user types meanwhile is saved under the new path.
+        document.edit(Text.of(["three"]))
+        const savedAgain = document.save()
+        await settle()
+        assert.deepEqual(requests, ["PUT src/a"])
+        gate = Promise.resolve()
+        go()
+        await Promise.all([saved, renamed, savedAgain])
+        await settle()
+        assert.deepEqual(requests.slice(0, 3), ["PUT src/a", isMoved ? "move" : "rename", "PUT lib/a"])
+        assert.deepEqual(
+            [files.has("src/a"), files.get("lib/a"), document.text()?.toString(), document.isUnsaved()],
+            [false, "three", "three", false],
+        )
+        closeTabs(() => true)
+        files.clear()
+    }
+})
+
+test("a moved file takes the tab of the one that it replaces, and its unsaved text along", async () => {
+    await open("lib/a", "old")
+    const document = await open("src/a", "one")
+    document.edit(Text.of(["mine"]))
+    asks = ["lib/a"]
+    const move = { from: ["src/a"], to: "lib" }
+    assert.deepEqual((await moveFiles({ ...move, replaced: [] })).asks, ["lib/a"])
+    assert.deepEqual([tabs().map((tab) => tab.path), files.get("lib/a")], [["lib/a", "src/a"], "old"])
+
+    await moveFiles({ ...move, replaced: asks })
+    asks = []
+    await settle()
+    assert.deepEqual([tabs(), documentAt("lib/a"), [...unsaved()]], [[file("lib/a")], document, ["lib/a"]])
+    assert.deepEqual([files.get("lib/a"), document.text()?.toString(), document.hasChanged()], ["one", "mine", false])
 })
 
 test("a draft follows its file to another name before anybody has looked at it", async () => {

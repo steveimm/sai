@@ -1,17 +1,15 @@
 import { Text } from "@codemirror/state"
 import { batch, createEffect, createMemo, createRoot, createSignal, untrack } from "solid-js"
 import { showsMedia, showText } from "../media/media.ts"
-import { groups, keepTab, renameTab, selectedTab, tabs } from "../page/tabs.ts"
-import { isWithin } from "../paths.ts"
+import { groups, keepTab, selectedTab, tabs } from "../page/tabs.ts"
 import { RequestError, request, watch } from "../server.ts"
 import type { Opening } from "../types/Opening.ts"
 import type { Save } from "../types/Save.ts"
 import type { Saved } from "../types/Saved.ts"
 import type { TextFile } from "../types/TextFile.ts"
 import { isAllowed } from "./large.ts"
-import { movePlace } from "./places.ts"
 import type { Step } from "./steps.ts"
-import { draftOf, dropDraft, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
+import { draftOf, dropDraft, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDraft } from "./unsaved.ts"
 
 /** How long it can take until the browser keeps a change. */
 const STORE_AFTER = 500
@@ -232,6 +230,7 @@ function createDocument(firstPath: string) {
 
     return {
         path,
+        inOrder,
         /** Undefined until the file was read, and when it cannot be shown. */
         text: () => content()?.text,
         isUnsaved,
@@ -337,23 +336,6 @@ export async function saveSelected() {
     // A picture shows no text, and neither does a diff of a file that is gone, so saving must not bring that back.
     const hasText = tab && (hasUnsavedText(tab) || (tab.kind === "file" && !showsMedia(tab)))
     if (hasText && !(await documentAt(tab.path).save())) showText(tab)
-}
-
-/** Follows a file or a folder to its new name. What has a tab there already stays behind, because both can have unsaved text. */
-export function moveDocuments(from: string, to: string) {
-    const isTaken = (path: string) => unsaved().has(path) || tabs().some((tab) => tab.path === path && isEditable(tab))
-    batch(() => {
-        const moved = tabs().filter((tab) => isEditable(tab) && isWithin(tab.path, from))
-        for (const path of new Set(moved.map((tab) => tab.path))) {
-            const target = to + path.slice(from.length)
-            if (isTaken(target)) continue
-            // A draft that nobody has looked at since the page was loaded is opened for this.
-            if (unsaved().has(path)) documentAt(path)
-            documentOf(path)?.rename(target)
-            // The file and its diff can both have a tab, and each group its own ones.
-            for (const tab of moved.filter((tab) => tab.path === path)) movePlace(tab, renameTab(tab, target))
-        }
-    })
 }
 
 createRoot(() => {

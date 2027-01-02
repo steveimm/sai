@@ -78,6 +78,9 @@ let projectId = ""
 
 const addressIn = (path: string) => (SHARED.some((start) => path.startsWith(start)) ? path : `/project/${projectId}${path}`)
 
+/** For a request that `fetch` cannot make. `alive` ends with the connection. */
+export const access = (path: string) => ({ address: addressIn(path), token: ownToken, alive: alive.signal })
+
 /** Sets what has to be true before the page loads itself again. */
 export function checkBeforeReload(check: () => boolean) {
     mayReload = check
