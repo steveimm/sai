@@ -1,5 +1,5 @@
-use std::convert::Infallible;
 use std::fmt::Display;
+use std::io;
 use std::sync::Arc;
 
 use futures_util::stream::poll_fn;
@@ -12,8 +12,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::text::escape;
 use crate::web::agents::{self, Agents};
-use crate::web::files::{self, names, search};
+use crate::web::files::{self, download, names, search, upload};
 use crate::web::git::{blame, branches, changes, commits, hidden, remote};
 use crate::web::language::{environment, programs};
 use crate::web::project::Project;
@@ -21,12 +22,16 @@ use crate::web::projects::{self, Projects};
 use crate::web::work;
 use crate::web::{language, terminal};
 
+/// The one request whose body is not JSON.
+pub const UPLOAD: &str = "/api/files/upload";
 /// Several files that are saved together, as after a rename, share it.
-const MAX_BODY: usize = 20_000_000;
+pub const MAX_BODY: usize = 20_000_000;
 /// For the text of one file. In JSON, some of its characters need two bytes.
 const MAX_SAVE: usize = 2 * files::MAX_OPEN as usize;
 
-pub type Reply = Response<UnsyncBoxBody<Bytes, Infallible>>;
+/// After an error, the connection ends, so that nobody takes the answer for complete.
+pub type Body = UnsyncBoxBody<Bytes, io::Error>;
+pub type Reply = Response<Body>;
 
 /// Why a request has failed, as a sentence for the user.
 #[derive(Debug, Serialize)]
@@ -68,6 +73,9 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/files/rename") => run(project, request, files::rename).await,
         (&Method::POST, "/api/files/delete") => run(project, request, files::delete).await,
         (&Method::POST, "/api/files/save") => run(project, request, files::save_all).await,
+        (&Method::POST, "/api/files/download") => run(project, request, download::prepare).await,
+        (&Method::POST, "/api/files/existing") => run(project, request, upload::existing).await,
+        (&Method::POST, UPLOAD) => upload::upload(project, request).await,
         (&Method::POST, "/api/lines") => run(project, request, files::lines).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
@@ -155,7 +163,7 @@ where
     Ok(json(StatusCode::OK, &output))
 }
 
-fn invalid(error: impl Display) -> Failure {
+pub fn invalid(error: impl Display) -> Failure {
     Failure::new(StatusCode::BAD_REQUEST, format!("Cannot read the request: {error}"))
 }
 
@@ -184,33 +192,53 @@ async fn read_up_to<Input: DeserializeOwned>(request: Request<Incoming>, max: us
     }
 }
 
-/// The body of an answer whose parts come one after the other. When the page is gone, their sender hears of it.
-pub fn stream(mut parts: mpsc::Receiver<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
-    let frames = poll_fn(move |context| parts.poll_recv(context).map(|part| part.map(|part| Ok(Frame::data(part)))));
+/// The body of an answer that is there as a whole.
+pub fn whole(body: Full<Bytes>) -> Body {
+    body.map_err(|never| match never {}).boxed_unsync()
+}
+
+/// One whose parts come one after the other. When the page is gone, their sender hears of it.
+pub fn stream(mut parts: mpsc::Receiver<io::Result<Bytes>>) -> Body {
+    let frames = poll_fn(move |context| parts.poll_recv(context).map(|part| part.map(|part| part.map(Frame::data))));
     StreamBody::new(frames).boxed_unsync()
 }
 
 /// Data of the project, which the browser must not take for anything else. Its version is in `etag`.
-pub fn bytes(body: UnsyncBoxBody<Bytes, Infallible>, size: u64, version: &str) -> Reply {
+pub fn bytes(body: Body, size: u64, version: &str) -> Reply {
+    let mut reply = data(body, Some(size));
+    reply.headers_mut().insert(header::ETAG, HeaderValue::from_str(version).expect("a version has only hex digits and dashes"));
+    reply
+}
+
+/// The same for a file that the browser saves under this name. Without a size, its end is that of the answer.
+pub fn attachment(body: Body, name: &str, size: Option<u64>) -> Reply {
+    let mut reply = data(body, size);
+    let header = HeaderValue::from_str(&format!("attachment; filename*=UTF-8''{}", escape(name.as_bytes())));
+    reply.headers_mut().insert(header::CONTENT_DISPOSITION, header.expect("an escaped name has only ASCII"));
+    reply
+}
+
+fn data(body: Body, size: Option<u64>) -> Reply {
     let mut reply = Response::new(body);
     let headers = reply.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-    headers.insert(header::CONTENT_LENGTH, size.into());
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::ETAG, HeaderValue::from_str(version).expect("a version has only hex digits and dashes"));
+    if let Some(size) = size {
+        headers.insert(header::CONTENT_LENGTH, size.into());
+    }
     reply
 }
 
 /// The page has this version already.
 pub fn unchanged() -> Reply {
-    let mut reply = Response::new(Full::default().boxed_unsync());
+    let mut reply = Response::new(whole(Full::default()));
     *reply.status_mut() = StatusCode::NO_CONTENT;
     reply
 }
 
-fn json(status: StatusCode, value: &impl Serialize) -> Reply {
+pub fn json(status: StatusCode, value: &impl Serialize) -> Reply {
     let text = serde_json::to_vec(value).expect("these types have only text as keys");
-    let mut reply = Response::new(Full::from(text).boxed_unsync());
+    let mut reply = Response::new(whole(Full::from(text)));
     *reply.status_mut() = status;
     reply.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     reply.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

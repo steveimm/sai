@@ -265,6 +265,24 @@ pub fn hash(before: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(before, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// A random text that nobody can guess.
+pub fn secret() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut random = [0; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// A path or a name as in an address.
+pub fn escape(path: &[u8]) -> String {
+    let byte = |byte: &u8| match byte {
+        b'/' | b'-' | b'_' | b'.' | b'~' => char::from(*byte).to_string(),
+        byte if byte.is_ascii_alphanumeric() => char::from(*byte).to_string(),
+        byte => format!("%{byte:02X}"),
+    };
+    path.iter().map(byte).collect()
+}
+
 /// Eight random hex digits.
 pub fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};

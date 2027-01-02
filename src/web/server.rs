@@ -1,6 +1,4 @@
 use std::convert::Infallible;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
@@ -8,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::service::service_fn;
@@ -17,8 +15,10 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
+use crate::text::secret;
 use crate::web::agents::Agents;
 use crate::web::api::{self, Failure, Reply};
+use crate::web::files::download;
 use crate::web::journal;
 use crate::web::language::{self, Joining, kind_of};
 use crate::web::page;
@@ -45,9 +45,7 @@ pub struct Server {
 impl Server {
     /// Opens the first folder.
     pub fn new(folder: &Path) -> Result<Self> {
-        let mut random = [0; 32];
-        File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random)).context("Cannot make a token")?;
-        let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let token = secret().context("Cannot make a token")?;
         Ok(Self { token, projects: Arc::new(Projects::new(folder)?), agents: Arc::new(Agents::new()?) })
     }
 
@@ -76,8 +74,13 @@ impl Server {
             if !is_right && token_of(&request).is_some_and(|token| !token.is_empty()) {
                 journal::warn(None, format!("login with a wrong token from {address}"));
             }
-            let server = self.clone();
-            async move { Ok::<_, Infallible>(server.answer(request).await) }
+            let (server, has_login) = (self.clone(), &has_login);
+            async move {
+                let is_download = download_in(request.uri().path()).is_some();
+                let reply = server.answer(request).await;
+                has_login.fetch_or(is_download && reply.status().is_success(), Ordering::Relaxed);
+                Ok::<_, Infallible>(reply)
+            }
         });
         let mut connection = hyper::server::conn::http1::Builder::new();
         connection.timer(TokioTimer::new()).header_read_timeout(REQUEST_TIME);
@@ -107,11 +110,11 @@ impl Server {
         if request.method() == Method::GET
             && let Some(file) = page::find(request.uri().path())
         {
-            return Ok(file.map(BodyExt::boxed_unsync));
+            return Ok(file.map(api::whole));
         }
         // A request about a project has its ID in front. There is no other way to one, and no default.
         let path = request.uri().path().to_string();
-        let own = path.strip_prefix("/project/").and_then(|path| Some(path.split_at(path.find('/')?)));
+        let own = own_path(&path);
         if let Some((id, path @ ("/socket" | "/language" | "/terminal"))) = own {
             check_origin(headers)?;
             let project = self.projects.find(id)?;
@@ -132,13 +135,22 @@ impl Server {
             };
         }
 
+        // A link cannot send the token, so its address has a ticket for one download.
+        if request.method() == Method::GET
+            && let Some((id, ticket)) = download_in(&path)
+        {
+            return download::send(self.projects.find(id)?, ticket).await;
+        }
         if !self.has_token(&request) {
             return Err(Failure::new(StatusCode::UNAUTHORIZED, "The token is missing or wrong."));
         }
         if request.method() != Method::GET {
             check_origin(headers)?;
-            if text(headers, header::CONTENT_TYPE) != Some("application/json") {
-                return Err(Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "The request is not JSON."));
+            let is_upload = own.is_some_and(|(_, path)| path == api::UPLOAD);
+            // A page elsewhere can send neither of them without a question to this server.
+            let wanted = if is_upload { "application/octet-stream" } else { "application/json" };
+            if text(headers, header::CONTENT_TYPE) != Some(wanted) {
+                return Err(Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("The request is not {wanted}.")));
             }
         }
         match own {
@@ -153,12 +165,24 @@ impl Server {
     }
 }
 
+/// The ID of a project in an address, and the path behind it.
+fn own_path(path: &str) -> Option<(&str, &str)> {
+    let path = path.strip_prefix("/project/")?;
+    Some(path.split_at(path.find('/')?))
+}
+
+/// The ID of a project and the ticket for one of its downloads.
+fn download_in(path: &str) -> Option<(&str, &str)> {
+    let (id, path) = own_path(path)?;
+    Some((id, path.strip_prefix("/download/")?))
+}
+
 /// The token comes as the first message, because a page cannot add a header here.
 fn open_socket<Talk>(mut request: Request<Incoming>, talk: impl FnOnce(Stream) -> Talk + Send + 'static) -> Result<Reply, Failure>
 where
     Talk: Future<Output = Result<()>> + Send,
 {
-    let reply = create_response_with_body(&request, || Full::default().boxed_unsync());
+    let reply = create_response_with_body(&request, || api::whole(Full::default()));
     let reply = reply.map_err(|error| Failure::new(StatusCode::BAD_REQUEST, format!("This is not a WebSocket: {error}")))?;
     tokio::spawn(async move {
         if let Ok(stream) = hyper::upgrade::on(&mut request).await {

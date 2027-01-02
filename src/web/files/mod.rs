@@ -1,6 +1,8 @@
+pub mod download;
 pub mod names;
 mod patterns;
 pub mod search;
+pub mod upload;
 pub mod watch;
 
 use std::collections::HashSet;
@@ -11,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::StatusCode;
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
@@ -149,7 +151,7 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
 
     let mut entries: Vec<Entry> = found
         .into_iter()
-        .filter(|entry| entry.file_name() != ".git")
+        .filter(|entry| !is_hidden(&entry.file_name()))
         .filter_map(|entry| {
             let (name, is_folder) = (entry.file_name(), is_folder(&entry));
             let is_ignored = !not_ignored.contains(&name);
@@ -162,6 +164,11 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
         entries.iter_mut().for_each(|entry| add_inner(entry, folder.join(&entry.name)));
     }
     Ok(entries)
+}
+
+/// What the tree never shows.
+fn is_hidden(name: &OsStr) -> bool {
+    name == ".git" || upload::is_unfinished(name)
 }
 
 /// The names in a folder that git does not ignore.
@@ -186,7 +193,7 @@ fn add_inner(entry: &mut Entry, mut place: PathBuf) {
 }
 
 fn only_folder_in(place: &Path) -> Option<String> {
-    let mut entries = fs::read_dir(place).ok()?.filter(|entry| entry.as_ref().map_or(true, |entry| entry.file_name() != ".git"));
+    let mut entries = fs::read_dir(place).ok()?.filter(|entry| entry.as_ref().map_or(true, |entry| !is_hidden(&entry.file_name())));
     let first = entries.next()?.ok()?;
     let is_only = entries.next().is_none() && first.file_type().ok()?.is_dir();
     is_only.then(|| first.file_name().into_string().ok())?
@@ -300,19 +307,20 @@ async fn send(place: PathBuf, name: String, known: String, is_wanted: bool) -> R
     let Some((file, head, size, version)) = work::on_disk(open).await? else { return Ok(api::unchanged()) };
 
     let (page, parts) = mpsc::channel(2);
-    tokio::task::spawn_blocking(move || {
-        // It can have grown since, and the page expects exactly this size.
-        let mut rest = head.as_slice().chain(file).take(size);
-        loop {
-            let mut part = Vec::with_capacity(CHUNK);
-            // With less than its size, the connection ends, and the page asks again.
-            let Ok(1..) = rest.by_ref().take(CHUNK as u64).read_to_end(&mut part) else { break };
-            if page.blocking_send(Bytes::from(part)).is_err() {
-                break;
-            }
-        }
-    });
+    // It can have grown since, and the page expects exactly this size.
+    tokio::task::spawn_blocking(move || send_parts(head.as_slice().chain(file).take(size), &page));
     Ok(api::bytes(api::stream(parts), size, &version))
+}
+
+/// Sends a file whose size the browser knows. With less than that, the connection ends, so it hears of every error.
+fn send_parts(mut file: impl Read, page: &mpsc::Sender<io::Result<Bytes>>) {
+    loop {
+        let mut part = Vec::with_capacity(CHUNK);
+        let Ok(1..) = file.by_ref().take(CHUNK as u64).read_to_end(&mut part) else { break };
+        if page.blocking_send(Ok(Bytes::from(part))).is_err() {
+            break;
+        }
+    }
 }
 
 /// The same for a version that git has.
@@ -324,7 +332,7 @@ pub fn bytes_of_version(path: &str, bytes: Vec<u8>, known: &str, is_wanted: bool
     check_size(path, bytes.len() as u64, is_wanted)?;
     check_pointer(path, &bytes)?;
     let size = bytes.len() as u64;
-    Ok(api::bytes(Full::from(bytes).boxed_unsync(), size, &version))
+    Ok(api::bytes(api::whole(Full::from(bytes)), size, &version))
 }
 
 fn check_pointer(path: &str, head: &[u8]) -> Result<(), Failure> {
@@ -454,6 +462,8 @@ pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Fail
 pub mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::Barrier;
+
+    use http_body_util::BodyExt;
 
     use super::*;
     use crate::files::TemporaryFolder;

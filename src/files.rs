@@ -121,7 +121,11 @@ pub struct TemporaryFolder(PathBuf);
 
 impl TemporaryFolder {
     pub fn new(parent: &Path) -> std::io::Result<Self> {
-        let path = parent.join(format!("sai-{}", new_id()));
+        Self::with_prefix(parent, "sai-")
+    }
+
+    pub fn with_prefix(parent: &Path, prefix: &str) -> std::io::Result<Self> {
+        let path = parent.join(format!("{prefix}{}", new_id()));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self(path))
     }
