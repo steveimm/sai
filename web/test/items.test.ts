@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { entriesIn, itemsOf, quoted } from "../src/files/items.ts"
+import { entriesIn, itemsIn, itemsOf, namesOf, quoted } from "../src/files/items.ts"
 
 type Tree = { [name: string]: Tree | string }
 
@@ -35,6 +35,18 @@ test("a text that is dropped is no file", () => {
     const items = [{ webkitGetAsEntry: () => null }, { webkitGetAsEntry: () => file }]
     assert.deepEqual(entriesIn({ items } as unknown as DataTransfer), [file])
     assert.deepEqual(entriesIn(null), [])
+})
+
+test("the files of a chosen folder keep their path in it", () => {
+    const files = ["album/a", "album/deep/b"].map((webkitRelativePath) => ({ name: "", webkitRelativePath }))
+    const items = itemsIn([...files, { name: "c", webkitRelativePath: "" }] as unknown as FileList)
+    assert.deepEqual(
+        [items.map(({ path }) => path), namesOf(items)],
+        [
+            ["album/a", "album/deep/b", "c"],
+            ["album", "c"],
+        ],
+    )
 })
 
 test("a long list of names is cut", () => {

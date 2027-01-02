@@ -1,0 +1,70 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import "./browser.ts"
+import { createRoot, createSignal } from "solid-js"
+import type { Row } from "../src/files/tree.ts"
+
+const { createSelection, movedInto, outermost } = await import("../src/files/selection.ts")
+
+const rowsOf = (paths: string[]) => paths.map((path) => ({ path, isNamed: false }) as Row)
+
+/** A tree that a test clicks as a browser does: the press, the focus and then the click. */
+function treeOf(paths: string[]) {
+    const [rows, setRows] = createSignal(rowsOf(paths))
+    const [current, setCurrent] = createSignal<string>()
+    const rowAt = (path: string | undefined) => rows().find((row) => row.path === path)
+    const selection = createRoot(() => createSelection(rows, () => rowAt(current())))
+    const click = (path: string, held: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
+        const event = { ctrlKey: false, shiftKey: false, metaKey: false, ...held }
+        selection.hold(event as PointerEvent)
+        setCurrent(path)
+        selection.focus(path)
+        return selection.click(event as MouseEvent, rowAt(path) as Row)
+    }
+    return { ...selection, click, setRows, rowAt: (path: string) => rowAt(path) as Row }
+}
+const [ctrl, shift] = [{ ctrlKey: true }, { shiftKey: true }]
+
+test("ctrl adds and removes a row, and starts with the one that was selected", () => {
+    const { click, selected } = treeOf(["a", "b", "c", "d"])
+    assert.equal(click("a"), false)
+    assert.deepEqual(selected(), [])
+    assert.equal(click("c", ctrl), true)
+    click("d", ctrl)
+    assert.deepEqual(selected(), ["a", "c", "d"])
+    click("c", ctrl)
+    assert.deepEqual(selected(), ["a", "d"])
+    click("b")
+    assert.deepEqual(selected(), [])
+})
+
+test("shift selects the range from the last row without it, in both directions", () => {
+    const { click, selected } = treeOf(["a", "b", "c", "d"])
+    click("b")
+    click("d", shift)
+    assert.deepEqual(selected(), ["b", "c", "d"])
+    click("a", shift)
+    assert.deepEqual(selected(), ["a", "b"])
+    click("d", ctrl)
+    click("c", shift)
+    assert.deepEqual(selected(), ["c", "d"])
+})
+
+test("an action is about all selected rows only when it starts at one of them", () => {
+    const tree = treeOf(["src", "src/a", "src/b", "x"])
+    tree.click("src/a")
+    for (const path of ["src", "x"]) tree.click(path, ctrl)
+    assert.deepEqual(tree.actingOn(tree.rowAt("x")), ["src", "x"])
+    assert.deepEqual(tree.actingOn(tree.rowAt("src/b")), ["src/b"])
+    // One that is gone or in a closed folder cannot be seen, so it does not count.
+    tree.setRows(rowsOf(["src", "y"]))
+    assert.deepEqual([tree.selected(), tree.actingOn(tree.rowAt("src"))], [["src"], ["src"]])
+})
+
+test("nothing goes into itself or to where it is", () => {
+    assert.deepEqual(outermost(["src/a", "src", "src-old", "lib/b"]), ["src", "src-old", "lib/b"])
+    assert.deepEqual(movedInto(["src/a", "b"], "src"), ["b"])
+    assert.deepEqual(movedInto(["src/a", "b"], ""), ["src/a"])
+    for (const folder of ["src", "src/deep"]) assert.deepEqual(movedInto(["src", "b"], folder), [], folder)
+    assert.deepEqual(movedInto(["src"], "src-old"), ["src"])
+})

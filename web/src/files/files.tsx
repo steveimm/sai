@@ -1,17 +1,17 @@
+import "./files.css"
 import CopyMinus from "lucide-solid/icons/copy-minus"
 import FilePlus from "lucide-solid/icons/file-plus"
 import FolderPlus from "lucide-solid/icons/folder-plus"
-import { createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { unsaved } from "../editor/unsaved.ts"
 import { hold } from "../page/drag.ts"
 import { isFocusLost, mayTakeFocus } from "../page/focus.ts"
-import { deleteKey } from "../page/keys.ts"
+import { deleteKey, holdsMod } from "../page/keys.ts"
 import { setSought, setWanted, showsView, sought, wanted } from "../page/panes.ts"
 import { closeTabs, goTo, openTab, previewTab, selectedTab, type Tab } from "../page/tabs.ts"
 import { createAttempt } from "../parts/attempt.ts"
 import { Button } from "../parts/button.tsx"
 import { copyItems } from "../parts/copy.ts"
-import { Dialog } from "../parts/dialog.tsx"
 import { type Item, openMenu } from "../parts/menu.ts"
 import { Problem } from "../parts/problem.tsx"
 import { Rows, type ShowRow } from "../parts/rows.tsx"
@@ -19,16 +19,18 @@ import { folderOf, isOutside, isWithin, join, nameIn, parentsOf } from "../paths
 import { isPaths, isText, remembered } from "../remembered.ts"
 import { project, RequestError, request, watch } from "../server.ts"
 import { addToSai } from "../terminal/sai.tsx"
+import type { Download } from "../types/Download.ts"
 import type { Entry } from "../types/Entry.ts"
 import type { Location } from "../types/Location.ts"
 import type { NewEntry } from "../types/NewEntry.ts"
 import type { Ready } from "../types/Ready.ts"
-import type { Rename } from "../types/Rename.ts"
+import { DeleteDialog, mayReplace } from "./questions.tsx"
+import { createSelection, movedInto } from "./selection.ts"
+import { createTarget } from "./target.ts"
 import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf } from "./tree.ts"
 import { pressIn, rowOf } from "./tree-keys.ts"
 import { FileRow, TreeField } from "./tree-row.tsx"
-
-const Uploads = lazy(() => import("./upload.tsx"))
+import { Uploads } from "./upload.tsx"
 
 const isSameList = (one: string[], other: string[]) => one.length === other.length && one.every((path, index) => path === other[index])
 
@@ -62,11 +64,9 @@ export default function FilesView() {
     const [open, setOpen] = remembered<string[]>(`folders ${project()?.folder}`, [], isPaths)
     const [entries, setEntries] = createSignal<ReadonlyMap<string, Entry[]>>(new Map())
     const [naming, setNaming] = createSignal<Naming>()
-    const [deleting, setDeleting] = createSignal<string>()
+    const [deleting, setDeleting] = createSignal<string[]>()
     const { attempt, problem, setProblem } = createAttempt()
     const [warning, setWarning] = createSignal<string>()
-    /** The folder that gets what the user is about to drop. */
-    const [target, setTarget] = createSignal<string>()
 
     const rows = createMemo(() => rowsOf(entries(), open(), naming()))
     /** The path of the row that had the focus last, until another file is opened. */
@@ -79,6 +79,7 @@ export default function FilesView() {
         const folderAt = (folder: string) => rows().find((row) => isIn(row, folder) && !row.isNamed)
         return rowAt(path) ?? parentsOf(path).reverse().map(folderAt).find(Boolean)
     })
+    const selection = createSelection(rows, current)
     const indexOf = (path: string) => rows().findIndex((row) => isIn(row, path))
     let show!: ShowRow
     /** Whether the user has gone to no other row and to no other part of the page while he had to wait. */
@@ -157,6 +158,7 @@ export default function FilesView() {
                 isReloaded = false
                 setFollowed(path ?? "")
                 setChosen(undefined)
+                selection.select([])
                 setSought(!path || isKnown || isOutside(path) ? undefined : path)
             },
         ),
@@ -184,7 +186,7 @@ export default function FilesView() {
     })
 
     /** Returns whether it is done. */
-    const act = async (name: "create" | "rename" | "delete", input: NewEntry | Rename | Location) =>
+    const act = async (name: "create" | "delete", input: NewEntry | Location) =>
         (await attempt(() => request("POST", `/api/files/${name}`, { ...input }))) !== undefined
     const openFile = (path: string) => goTo({ kind: "file", path })
     const startNaming = (next: Naming) => {
@@ -206,6 +208,47 @@ export default function FilesView() {
         show(row && rows().indexOf(row), true)
     }
 
+    /** An open folder stays open under its new path. */
+    const followFolder = (from: string, to: string) => {
+        const folders = open().map((folder) => (isWithin(folder, from) ? to + folder.slice(from.length) : folder))
+        setOpen([...new Set(folders)])
+    }
+    const rename = async (from: string, to: string) => {
+        const isDone = await attempt(async () => {
+            const { renameFile } = await import("../editor/moves.ts")
+            await renameFile(from, to)
+            return true
+        })
+        if (isDone) followFolder(from, to)
+        return isDone
+    }
+    /** Shows what has arrived in a folder, and selects it when it is more than one. */
+    const reveal = async (folder: string, names: string[], takesFocus: () => boolean) => {
+        openFolder(folder)
+        await refresh([folder])
+        const found = names.map((name) => rows()[indexOf(join(folder, name))]).filter(Boolean)
+        if (found.length === 0) return
+        selection.select(found.length > 1 ? found.map((row) => row.path) : [])
+        show(rows().indexOf(found[0]), takesFocus())
+    }
+    const move = async (from: string[], to: string) => {
+        const done = await attempt(async () => {
+            const { moveFiles } = await import("../editor/moves.ts")
+            const replaced: string[] = []
+            while (true) {
+                const moved = await moveFiles({ from, to, replaced })
+                if (moved.asks.length === 0) return moved
+                if (!(await mayReplace(moved.asks))) return
+                replaced.push(...moved.asks)
+            }
+        })
+        if (!done) return
+        for (const path of from) followFolder(path, join(to, nameIn(path)))
+        await refresh(from.map(folderOf))
+        if (done.problem) setProblem(done.problem)
+        await reveal(to, from.map(nameIn), isWaiting)
+    }
+
     let isBusy = false
     const finishNaming = async (typed: string, isLeft: boolean) => {
         const now = naming()
@@ -215,16 +258,10 @@ export default function FilesView() {
         if (!name || (now.path && typed === nameIn(now.path))) return endNaming(isLeft)
         const path = join(now.folder, name)
         isBusy = true
-        const isDone = await (now.path ? act("rename", { from: now.path, to: path }) : act("create", { path, isFolder: now.isFolder }))
+        const isDone = await (now.path ? rename(now.path, path) : act("create", { path, isFolder: now.isFolder }))
         isBusy = false
         // The user can correct the name.
         if (!isDone && !isLeft) return
-        if (isDone && now.path) {
-            const { moveDocuments } = await import("../editor/documents.ts")
-            moveDocuments(now.path, path)
-            const from = now.path
-            setOpen(open().map((folder) => (isWithin(folder, from) ? path + folder.slice(from.length) : folder)))
-        }
         await refresh([now.folder, folderOf(path)])
         // The user can have started another one in the meantime.
         if (naming() === now) setNaming(undefined)
@@ -234,17 +271,23 @@ export default function FilesView() {
         else if (isWaiting()) openFile(path)
         else openTab({ kind: "file", path })
     }
-    const remove = async (path: string) => {
+    const remove = async (paths: string[]) => {
         setDeleting(undefined)
-        const index = indexOf(path)
-        if (!(await act("delete", { path }))) return
+        const index = Math.min(...paths.map(indexOf))
+        const gone: string[] = []
+        for (const path of paths) {
+            if (!(await act("delete", { path }))) break
+            gone.push(path)
+        }
+        if (gone.length === 0) return
+        const isGone = (path: string) => gone.some((folder) => isWithin(path, folder))
         // Unsaved text keeps its tab, which says that the file is gone.
-        const isClosed = (tab: Tab) => tab.kind === "file" && isWithin(tab.path, path) && !unsaved().has(tab.path)
+        const isClosed = (tab: Tab) => tab.kind === "file" && isGone(tab.path) && !unsaved().has(tab.path)
         closeTabs(isClosed)
         // The user looks at the place of what he has deleted, and not at the file that is selected now.
         setSought(undefined)
-        setOpen(open().filter((folder) => !isWithin(folder, path)))
-        await refresh([folderOf(path)])
+        setOpen(open().filter((folder) => !isGone(folder)))
+        await refresh(gone.map(folderOf))
         if (isWaiting()) show(Math.min(index, rows().length - 1), true)
     }
     const keep = () => {
@@ -253,18 +296,14 @@ export default function FilesView() {
         if (isFocusLost()) show(undefined, true)
     }
 
-    let chooseFiles = (_: string) => {}
-    const showUploaded = async (folder: string, [name]: string[], isWaiting: boolean) => {
-        openFolder(folder)
-        await refresh([folder])
-        const index = indexOf(join(folder, name))
-        if (index >= 0) show(index, isWaiting && mayTakeFocus(".files"))
-    }
-    const download = async (path: string) => {
+    let chooseFiles = (_: string, __: boolean) => {}
+    const showUploaded = (folder: string, names: string[], isWaiting: boolean) =>
+        reveal(folder, names, () => isWaiting && mayTakeFocus(".files"))
+    const download = async (paths: string[]) => {
         setWarning(undefined)
-        const ready = await attempt(() => request<Ready>("POST", "/api/files/download", { path } satisfies Location))
+        const ready = await attempt(() => request<Ready>("POST", "/api/files/download", { paths } satisfies Download))
         if (!ready) return
-        if (ready.leftOut) setWarning(`Not in the download, because it cannot be read: ${ready.leftOut}`)
+        if (ready.leftOut) setWarning(`Not in the download, because it cannot be read or its name is not UTF-8: ${ready.leftOut}`)
         const link = document.createElement("a")
         link.href = ready.address
         // Without it, the browser asks about unsaved text, and an error would take the place of the page.
@@ -278,6 +317,22 @@ export default function FilesView() {
         const path = target.closest<HTMLElement>("[data-path]")?.dataset.path ?? row?.path ?? ""
         return { row, path, folder: row?.isNamed ? row.folder : row?.isFolder ? path : folderOf(path) }
     }
+    const { target, pointAt } = createTarget({ view: () => view, folderAt: (element) => placeAt(element).folder, openFolder })
+    /** Each row can have another file before the drag ends. */
+    const drag = (event: PointerEvent) => {
+        const { row, path } = placeAt(event.target as Element)
+        if (!row) return
+        const paths = selection.actingOn(row, path)
+        const tab: Tab = { kind: "file", path }
+        // Only a single file can go to the editor.
+        hold(event, paths.length > 1 || row.isFolder ? undefined : { tab }, {
+            pointAt: (at) => pointAt(at, (folder) => movedInto(paths, folder).length > 0),
+            drop() {
+                const folder = target()
+                if (folder !== undefined) move(movedInto(paths, folder), folder)
+            },
+        })
+    }
     const showMenu = (event: MouseEvent) => {
         if (event.target instanceof HTMLInputElement) return
         event.preventDefault()
@@ -287,19 +342,33 @@ export default function FilesView() {
             show(undefined, true)
             setChosen(row.path)
         } else if (row) show(indexOf(row.path), true)
-        const items: Item[] = [
-            { name: "New file", run: () => startNaming({ folder, isFolder: false }) },
-            { name: "New folder", run: () => startNaming({ folder, isFolder: true }) },
-        ]
-        if (row) {
+        const paths = row ? selection.actingOn(row, path) : [path]
+        const isOne = paths.length === 1
+        if (isOne) selection.select([])
+        const items: Item[] = []
+        // What is about one folder or one name is not there for several rows.
+        if (isOne) {
             items.push(
-                { name: "Rename", shortcut: "f2", run: () => rename(path, row.isFolder) },
-                { name: "Delete", shortcut: deleteKey, run: () => setDeleting(path) },
-                { name: "Add to sai", run: () => addToSai(row.isFolder ? `${path}/` : path) },
+                { name: "New file", run: () => startNaming({ folder, isFolder: false }) },
+                { name: "New folder", run: () => startNaming({ folder, isFolder: true }) },
             )
         }
-        items.push({ name: "Upload files", run: () => chooseFiles(folder) }, { name: "Download", run: () => download(path) })
-        if (row) items.push(...copyItems(path, attempt))
+        if (row && isOne) items.push({ name: "Rename", shortcut: "f2", run: () => startRenaming(path, row.isFolder) })
+        if (row) {
+            const names = paths.map((path) => ((rowAt(path) ?? row).isFolder ? `${path}/` : path))
+            items.push(
+                { name: "Delete", shortcut: deleteKey, run: () => setDeleting(paths) },
+                { name: "Add to sai", run: () => addToSai(names) },
+            )
+        }
+        if (isOne) {
+            items.push(
+                { name: "Upload", run: () => chooseFiles(folder, false) },
+                { name: "Upload folder", run: () => chooseFiles(folder, true) },
+            )
+        }
+        items.push({ name: "Download", run: () => download(paths) })
+        if (row) items.push(...copyItems(paths, attempt))
         openMenu({ x: event.clientX, y: event.clientY }, items)
     }
     /** The buttons above the tree and the folders at its top take no focus, so they end a field themselves. Its name counts. */
@@ -318,19 +387,26 @@ export default function FilesView() {
     }
     const choose = (event: FocusEvent) => {
         const row = rowOf(event, rows())
-        if (row && !row.isNamed) setChosen(row.path)
+        if (!row || row.isNamed) return
+        setChosen(row.path)
+        selection.focus(row.path)
     }
-    const rename = (path: string, isFolder: boolean) => startNaming({ folder: folderOf(path), isFolder, path })
+    const startRenaming = (path: string, isFolder: boolean) => startNaming({ folder: folderOf(path), isFolder, path })
     const switchFolder = (row: Row) => (row.isOpen ? closeFolders : openFolders)(partsOf(row))
 
     const press = (event: KeyboardEvent) => {
         setSought(undefined)
-        const others = (row: Row) => ({ F2: () => rename(row.path, row.isFolder), Delete: () => setDeleting(row.path) })
+        if (event.key === "Escape") selection.select([])
+        const others = (row: Row) => ({
+            F2: () => startRenaming(row.path, row.isFolder),
+            Delete: () => setDeleting(selection.actingOn(row)),
+        })
         pressIn({ rows: rows(), show, switchFolder, others }, event)
     }
     const click = (event: MouseEvent, row: Row) => {
         leaveField()
         setProblem(undefined)
+        if (selection.click(event, row)) return
         if (!row.isFolder) opened = row.path
         // The keyboard makes a click without a count.
         if (row.isFolder) switchFolder(row)
@@ -348,7 +424,10 @@ export default function FilesView() {
             onFocusIn={choose}
             onContextMenu={showMenu}
             // What the user does here counts more than a file that is still sought.
-            on:pointerdown={() => setSought(undefined)}
+            on:pointerdown={(event) => {
+                setSought(undefined)
+                selection.hold(event)
+            }}
             on:wheel={{ handleEvent: () => setSought(undefined), passive: true }}
         >
             <div class="head">
@@ -370,11 +449,11 @@ export default function FilesView() {
                                 isPressed={row().path === selectedTab()?.path}
                                 isChosen={row() === current()}
                                 isDim={row().isIgnored}
+                                isPicked={selection.selected().includes(row().path)}
                                 target={target()}
                                 onClick={(event) => click(event, row())}
-                                onDblClick={() => !row().isFolder && openFile(row().path)}
-                                // The row can have another file before the drag ends.
-                                onPointerDown={(event) => !row().isFolder && hold(event, { tab: { kind: "file", path: row().path } })}
+                                onDblClick={(event) => !row().isFolder && !holdsMod(event) && !event.shiftKey && openFile(row().path)}
+                                onPointerDown={drag}
                             />
                         }
                     >
@@ -388,20 +467,15 @@ export default function FilesView() {
             </Rows>
             <Uploads
                 view={view}
-                folderAt={(element) => placeAt(element).folder}
-                setTarget={setTarget}
-                openFolder={openFolder}
+                target={target()}
+                pointAt={pointAt}
                 attempt={attempt}
                 done={showUploaded}
                 onReady={(choose) => (chooseFiles = choose)}
             />
             <Problem text={warning()} isWarning close={() => setWarning(undefined)} />
             <Problem text={problem()} close={() => setProblem(undefined)} />
-            <Show when={deleting()}>
-                {(path) => (
-                    <Dialog question={`Delete "${path()}"?`} choices={[{ name: "Delete", run: () => remove(path()) }]} cancel={keep} />
-                )}
-            </Show>
+            <Show when={deleting()}>{(paths) => <DeleteDialog paths={paths()} remove={() => remove(paths())} cancel={keep} />}</Show>
         </div>
     )
 }

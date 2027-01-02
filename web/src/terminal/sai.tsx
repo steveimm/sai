@@ -14,8 +14,8 @@ const KeyRow = lazy(() => import("./key-row.tsx"))
 
 export const nameOfAgent = () => (sai()?.id ? attached()?.name || "sai" : undefined)
 
-/** The file the user asked to add when no agent was attached. */
-let mention: { path: string; lines: string } | undefined
+/** Adds the files that the user has named while no agent was attached. */
+let mention: (() => void) | undefined
 const [generation, setGeneration] = createSignal(1)
 let paste = (_: string) => {}
 let focus = () => {}
@@ -30,15 +30,15 @@ export function chooseAgent(id?: string) {
     else focus()
 }
 
-/** Shows sai and names a file or a folder in its input, as if the user had pasted it. `lines` are such as `#10-20`. */
-export function addToSai(path: string, lines = "") {
+/** Shows sai and names files and folders in its input, as if the user had pasted it. `lines` are such as `#10-20`. */
+export function addToSai(paths: string[], lines = "") {
     showSai()
     if (!sai()?.id) {
-        mention = { path, lines }
+        mention = () => addToSai(paths, lines)
         return setShowsAgents(true)
     }
-    const name = sai()?.folder === project()?.folder ? path : wholePath(path)
-    paste(`@${/\s/.test(name) ? `"${name}"` : name}${lines} `)
+    const names = sai()?.folder === project()?.folder ? paths : paths.map(wholePath)
+    paste(names.map((name) => `@${/\s/.test(name) ? `"${name}"` : name}${lines} `).join(""))
 }
 
 /** The terminal of the agent attached to this tab. */
@@ -102,10 +102,9 @@ function AgentPane() {
             focus()
         }
         createEffect(() => {
-            if (!sai()?.id || !mention) return
-            const { path, lines } = mention
+            if (!sai()?.id) return
+            mention?.()
             cancelMention()
-            addToSai(path, lines)
         })
         const show = (next: Terminal, isFirst: boolean) => {
             if (terminal()?.isDark !== next.isDark) {

@@ -4,6 +4,13 @@ export interface Item {
     file?: File
 }
 
+/** The files that a dialog has given. Those of a folder have their path in it, which starts with its name. */
+export const itemsIn = (files: FileList | null): Item[] =>
+    [...(files ?? [])].map((file) => ({ path: file.webkitRelativePath || file.name, file }))
+
+/** What is new in the folder itself. */
+export const namesOf = (items: Item[]) => [...new Set(items.map(({ path }) => path.split("/")[0]))]
+
 /** What the user drops. The browser forgets it after the event, so this has to be called before anything waits. */
 export const entriesIn = (data: DataTransfer | null): FileSystemEntry[] =>
     // A text or a link that is dropped with a file has no entry.

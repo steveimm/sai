@@ -1,4 +1,4 @@
-import { For, onCleanup, onMount } from "solid-js"
+import { For, type JSX, onCleanup, onMount } from "solid-js"
 import { leaveField } from "../page/phone.ts"
 
 interface Props {
@@ -6,6 +6,8 @@ interface Props {
     /** The first one has the focus. */
     choices: { name: string; run: () => void }[]
     cancel: () => void
+    /** What the question is about, such as a list. */
+    children?: JSX.Element
 }
 
 /** Asks before programs end together with the terminal or the folder in which they run. */
@@ -32,6 +34,7 @@ export function Dialog(props: Props) {
     return (
         <dialog ref={dialog} onCancel={() => props.cancel()}>
             <p>{props.question}</p>
+            {props.children}
             <div class="choices">
                 <For each={props.choices}>
                     {(choice) => (

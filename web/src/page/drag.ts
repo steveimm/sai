@@ -1,3 +1,4 @@
+import type { Point } from "../parts/menu.ts"
 import { canDrop, type Destination, type Dragged, dropTab, type Side, sidesAt } from "./drop.ts"
 
 /** How far the pointer moves until a press is no click any more, in pixels. */
@@ -7,6 +8,14 @@ const MIN_DISTANCE = 5
 interface Goal {
     to: Destination
     area: DOMRect
+}
+
+/** Another place that takes what is dragged, next to the groups of the middle. */
+export interface Place {
+    /** Shows where a drop goes. Without a point, the drag is over or elsewhere. */
+    pointAt: (at?: Point) => void
+    /** Takes the drop, where `pointAt` has shown it last. */
+    drop: () => void
 }
 
 function halfOf({ x, y, width, height }: DOMRect, side: Side | undefined): DOMRect {
@@ -30,10 +39,10 @@ function goalAt({ clientX, clientY }: PointerEvent, dragged: Dragged): Goal | un
 }
 
 /**
- * Follows the pointer after a press on a file or a tab, which becomes a drag when it moves.
+ * Follows the pointer after a press on a file or a tab, which becomes a drag when it moves. Without `dragged`, no group takes it.
  * The press can be over already, because this code is loaded with the first one.
  */
-export function hold(start: PointerEvent, dragged: Dragged) {
+export function hold(start: PointerEvent, dragged: Dragged | undefined, place?: Place) {
     // A finger scrolls the list.
     if (start.button !== 0 || start.pointerType !== "mouse") return
     const listening = new AbortController()
@@ -46,7 +55,7 @@ export function hold(start: PointerEvent, dragged: Dragged) {
     let isCancelled = false
 
     const look = (event: PointerEvent) => {
-        goal = isCancelled ? undefined : goalAt(event, dragged)
+        goal = isCancelled || !dragged ? undefined : goalAt(event, dragged)
         mark.hidden = !goal
         if (!goal) return
         const { x, y, width, height } = goal.area
@@ -54,6 +63,7 @@ export function hold(start: PointerEvent, dragged: Dragged) {
     }
     const end = () => {
         listening.abort()
+        place?.pointAt()
         // The click that belongs to the release comes right after it.
         setTimeout(() => cover.remove())
     }
@@ -63,17 +73,21 @@ export function hold(start: PointerEvent, dragged: Dragged) {
         if (!cover.isConnected && distance < MIN_DISTANCE) return
         if (!cover.isConnected) document.body.append(cover)
         look(event)
+        place?.pointAt(isCancelled || goal ? undefined : { x: event.clientX, y: event.clientY })
     }
     const release = (event: PointerEvent) => {
         if (event.button !== 0) return
         // The groups can have changed since the last move.
         if (cover.isConnected) look(event)
+        // In the other place, what the user has seen counts, because its rows can move at any time.
+        if (!goal) place?.drop()
         end()
-        if (goal) dropTab(dragged, goal.to)
+        if (dragged && goal) dropTab(dragged, goal.to)
     }
     const cancel = () => {
         isCancelled = true
         goal = undefined
+        place?.pointAt()
         mark.hidden = true
     }
     const press = (event: KeyboardEvent) => {

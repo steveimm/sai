@@ -22,5 +22,5 @@ function selectedLines({ dom, state }: EditorView): string {
 /** Names the selected file and its selected lines in the input of sai. */
 export function mention(view = focusedView()) {
     const path = selectedTab()?.path
-    if (path) addToSai(path, view ? selectedLines(view) : "")
+    if (path) addToSai([path], view ? selectedLines(view) : "")
 }

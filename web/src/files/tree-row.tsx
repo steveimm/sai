@@ -16,6 +16,8 @@ interface Props {
     /** Whether actions beside the tree are about it. */
     isChosen?: boolean
     isDim?: boolean
+    /** Whether it is one of several rows that are selected. */
+    isPicked?: boolean
     /** The folder that gets what the user drops, when that is this row or around it. */
     target?: string
     /** The name of a color in style.css, when something in it has changed. */
@@ -25,7 +27,7 @@ interface Props {
     /** Without one, the name is shown when it is cut. */
     title?: string
     onClick: (event: MouseEvent) => void
-    onDblClick?: () => void
+    onDblClick?: (event: MouseEvent) => void
     onPointerDown?: (event: PointerEvent) => void
     /** What stands behind the name, such as buttons. */
     children?: JSX.Element
@@ -41,6 +43,7 @@ export function TreeRow(props: Props) {
                 classList={{
                     dim: props.isDim,
                     chosen: props.isChosen,
+                    picked: props.isPicked,
                     target: props.target !== undefined && isWithin(props.item.path, props.target),
                 }}
                 style={{ color: props.color && `var(--${props.color})` }}
@@ -49,7 +52,7 @@ export function TreeRow(props: Props) {
                 aria-expanded={props.item.isFolder ? props.item.isOpen : undefined}
                 aria-pressed={props.item.isFolder ? undefined : props.isPressed}
                 onClick={props.onClick}
-                onDblClick={() => props.onDblClick?.()}
+                onDblClick={(event) => props.onDblClick?.(event)}
                 onPointerDown={(event) => props.onPointerDown?.(event)}
                 onPointerEnter={({ currentTarget: name }) => {
                     if (props.title === undefined) name.title = name.scrollWidth > name.clientWidth ? props.item.name : ""
