@@ -78,6 +78,7 @@ fn a_provider_option_can_be_chosen_without_pressing_tab() {
     let sandbox = Sandbox::new("provider-click", |_, _| text("Hello."));
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     terminal.resize(105, 28);
+    terminal.wait_for("Ask anything");
     terminal.write("/provider openai-chat-completions\r");
     terminal.wait_for("Add a provider");
     terminal.click_text("○ medium");
@@ -120,6 +121,8 @@ fn keys_cannot_act_on_a_hidden_item_or_field() {
     terminal.click_text("esc close");
     terminal.wait_for("Ask anything");
     terminal.resize(80, 24);
+    // sai can draw in the new size before it reads the resize, which would then drop a click on that frame.
+    terminal.wait_for("Ask anything");
     terminal.write("/env\r");
     terminal.click_text("a add");
     terminal.click_text("enter save");
