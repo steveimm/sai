@@ -238,8 +238,8 @@ The middle can have up to four groups of tabs: two next to each other or one abo
 - At an edge of a group, it gets a new group on that side.
   In the middle of a group or on its tabs, it opens in that group.
   When there is no room for another group, the edges count as the middle.
-- **esc** ends a drag, and so does letting go outside of the middle.
-  Then nothing changes.
+- **esc** ends a drag, and then nothing changes.
+  A file that you let go over the list on the left is moved there, see "Select and move" above.
 - A tab that you drag takes its unsaved text, its cursor and its scroll position along, and is no longer a preview.
 - The same file can be open in several groups.
   All show the same text, each at its own place, and only the last tab asks about unsaved text when you close it.
