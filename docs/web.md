@@ -158,7 +158,7 @@ In **Terminal**, the same key returns to **Code**.
   A deleted file is only in the list of changes.
 - Files that git ignores are dim, and `.git` is not shown.
 - A link that leads out of this folder can only be renamed or deleted.
-- **Download** and **Upload files** are in the menu of a right click too, see "Download and upload" below.
+- The menu of a right click also has **Download**, **Upload** and **Upload folder**, see "Download and upload" below.
 
 | Key | Action |
 | --- | --- |
@@ -172,24 +172,49 @@ In **Terminal**, the same key returns to **Code**.
 Add a line with `search.rs:12`.
 It leaves out what git ignores, and in a very large folder, it knows the first 50,000 files and folders.
 
+### Select and move
+
+- **ctrl+click** (**cmd+click** on macOS) adds a row to the selection or removes it, and **shift+click** selects all rows up to this one.
+  **esc** or a normal click ends it.
+- Drag files and folders onto a folder to move them there, onto a file to move them next to it, or onto the empty area or the name above the list
+  to move them to the top.
+  A row that is selected takes all others along.
+- The folder that gets them is marked, and a closed one opens after a moment.
+  The list scrolls when you are near its top or bottom.
+  **esc** ends a drag.
+- Open tabs follow with their unsaved text.
+- When a file with this name is there, the page asks before it replaces that, see "What is replaced" below.
+- **Delete**, **Add to sai**, **Download** and **Copy path** are about all selected rows when you right click one of them, and so is the key **delete**.
+
 ### Download and upload
 
 They copy files between this folder and the computer with the browser.
 
 - **Download** in the menu of a right click saves a file, or a folder as a `.zip`.
+  Several selected rows come as one `.zip`.
   Below all files, the menu is about the whole folder of the project.
 - A `.zip` has everything in the folder, also `.git` and what git ignores.
   A link in it stays a link.
 - Firefox leaves out a dot at the start of the name, so `.env` is saved as `env`.
-- **Upload files** in the same menu asks for one or more files and puts them into the folder, or next to the file.
-- To upload folders too, drag them with the mouse from the files of your system to the list.
-  The folder that gets them is marked, and a closed one opens after a moment.
-  Firefox leaves out the links in a folder that you drag.
-- When a name already exists, the page asks first.
-  **Replace** moves the old file or the whole old folder to the trash of the computer with `sai serve`.
+- With six downloads at once, the page has to wait until one of them has ended, also to save a file.
+- **Upload** asks for files and **Upload folder** for a folder.
+  Both put them into the folder of the right click, or next to the file.
+- You can also drag files and folders from your system to the list.
+- Firefox leaves out links in a folder, and **Upload folder** also leaves out folders without a file.
 - The line below the list shows the progress, and its `✕` cancels.
   The files appear when all of them have arrived, so after a cancel or a lost connection, nothing has changed.
+- Until then, they are in a dim folder whose name starts with `.sai-upload-`.
+  When one is left without an upload, for example because the computer was turned off, delete it.
 - One upload runs at a time, and it ends when you close or reload the page.
+
+### What is replaced
+
+- A folder that you move or upload onto one with the same name is merged with it.
+  Files that only the old folder has stay.
+- The page lists the files that are there already and asks once for all.
+  **Replace** moves the old ones to the trash of the computer with `sai serve`.
+- A file with unsaved text in this page is not replaced.
+  Save or close it first.
 
 ### Files outside of the folder
 
@@ -201,7 +226,7 @@ You can open, edit and save any text file that you may write on this computer, a
 - **ctrl+click** opens one from sai or a terminal, and a definition can lead to one.
 - The tab has the folder of the file behind its name.
   A link opens the file to which it leads.
-- The page does not create, rename, delete, download or upload files there.
+- The page does not create, rename, move, delete, download or upload files there.
   The list on the left, the search in all files and the changes leave them out.
 
 ## Files side by side
