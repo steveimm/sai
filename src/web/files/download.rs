@@ -447,7 +447,8 @@ mod tests {
         let set = |path: &str, mode: u32| fs::set_permissions(data.join(path), fs::Permissions::from_mode(mode)).unwrap();
         set("closed", 0);
         set("folder", 0);
-        fs::write(data.join(OsStr::from_bytes(b"caf\xe9")), "").unwrap();
+        // Some drives, such as those of macOS, refuse a name that is not UTF-8.
+        let has_other_name = fs::write(data.join(OsStr::from_bytes(b"caf\xe9")), "").is_ok();
         // The superuser may read everything.
         if File::open(data.join("closed")).is_ok() {
             return;
@@ -459,7 +460,8 @@ mod tests {
         set("folder", 0o755);
         let mut names: Vec<_> = left_out.as_deref().unwrap().split(", ").collect();
         names.sort();
-        assert_eq!(names, ["data/caf\u{fffd}", "data/closed", "data/folder"]);
+        let expected = ["data/caf\u{fffd}", "data/closed", "data/folder"];
+        assert_eq!(names, if has_other_name { &expected[..] } else { &expected[1..] });
         assert_eq!(entries.into_keys().collect::<Vec<_>>(), ["data/", "data/open"]);
         assert!(alone.1.starts_with("Cannot read closed: "), "{}", alone.1);
 
